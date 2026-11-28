@@ -1,0 +1,9 @@
+{
+  "id": "vault-sync",
+  "name": "Vault Sync",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Live, end-to-end encrypted sync between your vaults through a relay server you host yourself.",
+  "author": "Vault Sync contributors",
+  "isDesktopOnly": false
+}

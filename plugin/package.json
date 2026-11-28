@@ -1,0 +1,9 @@
+{
+  "name": "obsidian-vault-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "esbuild src/main.js --bundle --format=cjs --platform=browser --target=es2018 --external:obsidian --minify --outfile=main.js" },
+  "dependencies": { "yjs": "^13.6.20" },
+  "devDependencies": { "esbuild": "^0.24.0" }
+}

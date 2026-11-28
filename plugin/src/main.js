@@ -1,0 +1,170 @@
+import { Plugin, PluginSettingTab, Setting, Notice, TFile } from 'obsidian';
+import * as Y from 'yjs';
+import { Sync, b64 } from './core.js';
+
+const DEF = { url: '', token: '', pass: '', device: '', maxMB: 10, skipFolders: '', skipExt: 'exe,dll,msi,asar,pak,dat,bin,iso,zip,7z', epoch: '', since: 0, sentSv: '', known: [] };
+const TEXT = /\.(md|txt)$/i; // merged character by character; everything else is "newest wins"
+const hidden = (p) => p.split('/').some((s) => s.startsWith('.')); // never touch .obsidian or other dot folders
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+export default class VaultSync extends Plugin {
+  async onload() {
+    this.d = Object.assign({}, DEF, await this.loadData());
+    if (!this.d.device) this.d.device = crypto.randomUUID();
+    this.known = new Set(this.d.known); this.last = new Map(); this.timers = new Map();
+    this.bar = this.addStatusBarItem();
+    this.addSettingTab(new Tab(this.app, this));
+    this.addCommand({ id: 'reconnect', name: 'Reconnect and resync', callback: () => this.restart() });
+    this.app.workspace.onLayoutReady(() => this.restart());
+  }
+  onunload() { this.teardown(); }
+  status(s) { this.bar.setText('Vault Sync: ' + s); }
+  get statePath() { return this.manifest.dir + '/state.bin'; }
+  saveSoon() { clearTimeout(this.st); this.st = setTimeout(() => this.flush(), 2000); }
+  async flush() {
+    this.d.known = [...this.known]; await this.saveData(this.d);
+    if (this.doc) await this.app.vault.adapter.writeBinary(this.statePath, Y.encodeStateAsUpdate(this.doc).slice().buffer);
+  }
+  teardown() {
+    if (this.sync) this.sync.stop();
+    this.sync = null; this.unobserve && this.unobserve(); this.unobserve = null;
+    for (const r of this.refs || []) this.app.vault.offref(r);
+    this.refs = [];
+  }
+
+  async restart() {
+    this.teardown();
+    if (!this.d.url || !this.d.pass) return this.status('not set up (open settings)');
+    const vault = this.app.vault;
+    this.doc = new Y.Doc(); this.files = this.doc.getMap('files');
+    try { if (await vault.adapter.exists(this.statePath)) Y.applyUpdate(this.doc, new Uint8Array(await vault.adapter.readBinary(this.statePath)), 'remote'); } catch (e) { console.warn('state not loaded', e); }
+    this.failed = 0; await this.reconcile(); this.saveSoon();
+    if (this.failed) new Notice(`Vault Sync: ${this.failed} file(s) could not be synced (for example names Windows cannot create). The rest is syncing. Details are in the developer console.`, 10000);
+    this.doc.on('update', () => this.saveSoon());
+    const obs = (events, tr) => { if (tr.origin !== 'local') this.onRemote(events); };
+    this.files.observeDeep(obs); this.unobserve = () => this.files.unobserveDeep(obs);
+    const q = (f) => f instanceof TFile && !this.skipped(f.path) && this.queue(f);
+    this.refs = [
+      vault.on('create', q), vault.on('modify', q),
+      vault.on('delete', (f) => { if (f instanceof TFile && !this.skipped(f.path)) this.localDelete(f.path); }),
+      vault.on('rename', (f, old) => { if (f instanceof TFile) { if (!this.skipped(old)) this.localDelete(old); q(f); } }),
+    ];
+    this.sync = new Sync({
+      url: this.d.url, token: this.d.token, pass: this.d.pass, device: this.d.device, doc: this.doc,
+      onStatus: (s) => this.status(s),
+      store: { get: () => this.d, set: (p) => { Object.assign(this.d, p); this.saveSoon(); } },
+    });
+    this.sync.start();
+  }
+
+  // Bring the saved document and the files on disk in line at startup (covers offline edits and deletes).
+  async reconcile() {
+    const seen = new Set();
+    for (const f of this.app.vault.getFiles()) if (!this.skipped(f.path)) { seen.add(f.path); await this.safe(() => this.pushLocal(f), f.path); }
+    this.doc.transact(() => { for (const p of this.known) if (!seen.has(p) && this.files.has(p)) this.files.delete(p); }, 'local');
+    this.known = new Set(seen);
+    for (const p of [...this.files.keys()]) await this.safe(() => this.pullRemote(p), p);
+  }
+
+  async safe(fn, label) { // one bad file must never stop the others
+    try { await fn(); } catch (e) { this.failed = (this.failed || 0) + 1; console.warn('Vault Sync: could not sync', label, e); }
+  }
+  skipped(p) { // dot folders, folders you list, and file types you list are never synced
+    if (hidden(p)) return true;
+    const list = (x) => x.split(',').map((v) => v.trim()).filter(Boolean);
+    if (list(this.d.skipFolders).some((f) => { f = f.replace(/^\/|\/$/g, ''); return p === f || p.startsWith(f + '/'); })) return true;
+    return list(this.d.skipExt).map((v) => v.toLowerCase()).includes(p.split('.').pop().toLowerCase());
+  }
+  queue(f) {
+    clearTimeout(this.timers.get(f.path));
+    this.timers.set(f.path, setTimeout(() => { this.timers.delete(f.path); this.pushLocal(f); }, 400));
+  }
+  localDelete(path) {
+    this.known.delete(path); this.last.delete(path);
+    if (this.files.has(path)) this.doc.transact(() => this.files.delete(path), 'local');
+  }
+  async pushLocal(f) {
+    const vault = this.app.vault; this.known.add(f.path);
+    if (TEXT.test(f.path)) {
+      const s = await vault.read(f), t = this.files.get(f.path);
+      if (!(t instanceof Y.Text)) this.doc.transact(() => this.files.set(f.path, new Y.Text(s)), 'local');
+      else if (t.toString() !== s) this.applyDiff(t, t.toString(), s);
+      this.last.set(f.path, s);
+    } else {
+      if (f.stat.size > this.d.maxMB * 1048576) return new Notice(`Vault Sync: ${f.path} is over ${this.d.maxMB} MB, not synced`);
+      const u = new Uint8Array(await vault.readBinary(f)), cur = this.files.get(f.path);
+      if (!(cur instanceof Uint8Array) || !same(cur, u)) this.doc.transact(() => this.files.set(f.path, u), 'local');
+    }
+  }
+  applyDiff(t, a, s) { // turn "a" into "s" with one small edit, so concurrent edits elsewhere still merge
+    let i = 0, j = 0; const m = Math.min(a.length, s.length);
+    while (i < m && a[i] === s[i]) i++;
+    while (j < m - i && a[a.length - 1 - j] === s[s.length - 1 - j]) j++;
+    this.doc.transact(() => { if (a.length - i - j > 0) t.delete(i, a.length - i - j); if (s.length - i - j > 0) t.insert(i, s.slice(i, s.length - j)); }, 'local');
+  }
+
+  async onRemote(events) {
+    const todo = new Set();
+    for (const ev of events) {
+      if (ev.target === this.files) {
+        for (const [key, c] of ev.changes.keys) {
+          if (c.action === 'delete') await this.safe(() => this.remoteDelete(key), key);
+          else { if (c.action === 'update') await this.safe(() => this.keepIfReplaced(key), key); todo.add(key); }
+        }
+      } else if (ev.path.length) todo.add(ev.path[0]);
+    }
+    for (const p of todo) await this.safe(() => this.pullRemote(p), p);
+  }
+  // Two devices created the same new file independently: keep this device's version as a copy so nothing is lost.
+  async keepIfReplaced(path) {
+    const mine = this.last.get(path), v = this.files.get(path);
+    if (mine !== undefined && v instanceof Y.Text && v.toString() !== mine) await this.copyOut(path, mine);
+  }
+  async copyOut(path, content) {
+    const i = path.lastIndexOf('.'), at = i > 0 ? i : path.length;
+    const name = `${path.slice(0, at)} (conflict ${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')})${path.slice(at)}`;
+    await this.mkdirs(name); await this.app.vault.create(name, content);
+  }
+  async remoteDelete(path) {
+    if (this.skipped(path)) return;
+    const f = this.app.vault.getAbstractFileByPath(path);
+    this.known.delete(path); this.last.delete(path);
+    if (f instanceof TFile) await this.app.vault.trash(f, true);
+  }
+  async mkdirs(path) {
+    const parts = path.split('/').slice(0, -1); let cur = '';
+    for (const s of parts) { cur = cur ? cur + '/' + s : s; if (!(await this.app.vault.adapter.exists(cur))) await this.app.vault.createFolder(cur); }
+  }
+  async pullRemote(path) {
+    const vault = this.app.vault, v = this.files.get(path), f = vault.getAbstractFileByPath(path);
+    if (v === undefined || this.skipped(path)) return;
+    if (this.timers.has(path) && f instanceof TFile) { clearTimeout(this.timers.get(path)); this.timers.delete(path); await this.pushLocal(f); } // keep unsent typing
+    if (v instanceof Y.Text) {
+      const s = v.toString();
+      if (f instanceof TFile) { if ((await vault.read(f)) !== s) await vault.process(f, () => s); }
+      else { await this.mkdirs(path); await vault.create(path, s); }
+      this.last.set(path, s);
+    } else if (v instanceof Uint8Array) {
+      if (f instanceof TFile) { if (!same(new Uint8Array(await vault.readBinary(f)), v)) await vault.modifyBinary(f, v.slice().buffer); }
+      else { await this.mkdirs(path); await vault.createBinary(path, v.slice().buffer); }
+    }
+    this.known.add(path);
+  }
+}
+
+class Tab extends PluginSettingTab {
+  constructor(app, p) { super(app, p); this.p = p; }
+  display() {
+    const c = this.containerEl, p = this.p, d = p.d; c.empty();
+    c.createEl('p', { text: 'Your notes are encrypted on this device before they leave it. The relay server only passes the encrypted edits along. Use the same server and passphrase in every vault you want to sync.' });
+    new Setting(c).setName('Relay server URL').setDesc('For example https://your-relay.example.com').addText((t) => t.setValue(d.url).onChange(async (v) => { d.url = v.trim(); await p.saveData(d); }));
+    new Setting(c).setName('Server token').setDesc('Only if you set SERVER_TOKEN on your relay.').addText((t) => { t.inputEl.type = 'password'; t.setValue(d.token).onChange(async (v) => { d.token = v.trim(); await p.saveData(d); }); });
+    new Setting(c).setName('Passphrase').setDesc('Identical in every vault. It cannot be recovered, so store it safely. Use a long one.')
+      .addText((t) => { t.setValue(d.pass).onChange(async (v) => { d.pass = v; await p.saveData(d); }); })
+      .addButton((b) => b.setButtonText('Generate').onClick(async () => { d.pass = b64(crypto.getRandomValues(new Uint8Array(24))); await p.saveData(d); this.display(); new Notice('Passphrase generated. Copy it from the box and paste it into your other vaults.', 8000); }));
+    new Setting(c).setName('Largest attachment to sync (MB)').addText((t) => t.setValue(String(d.maxMB)).onChange(async (v) => { d.maxMB = Math.max(1, +v || 10); await p.saveData(d); }));
+    new Setting(c).setName('Folders to skip').setDesc('Comma separated, for example: Archive, Big downloads').addText((t) => t.setValue(d.skipFolders).onChange(async (v) => { d.skipFolders = v; await p.saveData(d); }));
+    new Setting(c).setName('File types to skip').setDesc('Comma separated extensions.').addText((t) => t.setValue(d.skipExt).onChange(async (v) => { d.skipExt = v; await p.saveData(d); }));
+    new Setting(c).addButton((b) => b.setButtonText('Save and connect').setCta().onClick(() => p.restart()));
+  }
+}
