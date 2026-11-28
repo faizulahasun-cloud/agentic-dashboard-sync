@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { WebSocket } from '../server/node_modules/ws/wrapper.mjs';
-import * as Y from '../plugin/node_modules/yjs/dist/yjs.mjs';
-import { Sync } from '../plugin/src/core.js';
+import * as Y from '../node_modules/yjs/dist/yjs.mjs';
+import { Sync } from '../src/core.js';
 
 const PORT = 3111, URL_ = `http://127.0.0.1:${PORT}`;
-const srv = spawn('node', ['server/server.js'], { cwd: new URL('..', import.meta.url).pathname, env: { ...process.env, PORT } , stdio: 'ignore' });
+const srv = spawn('node', ['server/server.js'], { cwd: fileURLToPath(new URL('..', import.meta.url)), env: { ...process.env, PORT } , stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = []; const check = (n, ok) => { results.push(ok); console.log(ok ? 'PASS' : 'FAIL', n); };
 

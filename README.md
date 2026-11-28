@@ -13,8 +13,17 @@ Live sync between Obsidian vaults, through a relay **you** host. Free, open, no 
 1. **Host the relay** (`server/`). Any host that runs Node 20+ and supports WebSockets works:
    `cd server && npm install && npm start`. It listens on `PORT` (default 3000). Put it behind HTTPS.
    Optional environment variables: `SERVER_TOKEN` (stops strangers using your relay), `MAX_QUEUE_MB` (default 100), `TTL_DAYS` (default 30).
-2. **Install the plugin** in each vault: copy `main.js` and `manifest.json` from `plugin/` into `<vault>/.obsidian/plugins/vault-sync/`, then enable **Vault Sync**.
+2. **Install the plugin** in each vault with [BRAT](#install-with-brat-easiest-works-on-iphone), or manually: download `main.js` and `manifest.json` from the [latest release](../../releases/latest) into `<vault>/.obsidian/plugins/vault-sync/` (use your vault's config folder if you changed it), then enable **Vault Sync**.
 3. **Configure** in the plugin settings: relay URL, optional server token, and one passphrase (use *Generate* in the first vault, paste it into the others).
+
+## Install with BRAT (easiest, works on iPhone)
+
+1. In Obsidian, install the community plugin **Obsidian42 - BRAT** and enable it.
+2. Open BRAT's settings, choose **Add beta plugin**, and paste `faizulahasun-cloud/vault-sync`.
+3. Pick the latest version, then turn on **Vault Sync** under Community plugins.
+4. Open Vault Sync's settings and enter your relay URL and passphrase (see *Set up*).
+
+BRAT installs from the latest GitHub release. For each new version, publish a release whose tag matches `version` in `manifest.json` and attach `main.js` and `manifest.json` to it.
 
 ## How it behaves
 
@@ -32,6 +41,6 @@ Live sync between Obsidian vaults, through a relay **you** host. Free, open, no 
 
 ## Develop
 
-`cd plugin && npm install && npm run build` builds `main.js`. `node test/smoke.mjs` runs an end-to-end test against a local relay.
+`npm install && npm run build` builds `main.js` in the repository root. To run the end-to-end test against a local relay: `cd server && npm install && cd .. && node test/smoke.mjs`.
 
 MIT license.
