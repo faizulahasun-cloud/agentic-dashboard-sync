@@ -16,6 +16,26 @@ Live sync between Obsidian vaults, through a relay **you** host. Free, open, no 
 2. **Install the plugin** in each vault with [BRAT](#install-with-brat-easiest-works-on-iphone), or manually: download `main.js` and `manifest.json` from the [latest release](../../releases/latest) into `<vault>/.obsidian/plugins/vault-sync/` (use your vault's config folder if you changed it), then enable **Vault Sync**.
 3. **Configure** in the plugin settings: relay URL, optional server token, and one passphrase (use *Generate* in the first vault, paste it into the others).
 
+## Install the relay with one command
+
+Needs Node.js 20 or newer. Linux or macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/faizulahasun-cloud/vault-sync/master/install-relay.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/faizulahasun-cloud/vault-sync/master/install-relay.ps1 | iex
+```
+
+This installs the relay into `~/vault-sync-relay` and starts it on port 3000 (set `PORT=8080` before the command to pick another port, or `SERVER_TOKEN=...` for an optional access token). Put it behind HTTPS, for example with a Caddy or nginx reverse proxy or your host's HTTPS, and enter that URL in the plugin. To keep it running after reboots, use your host's service manager, or Docker:
+
+```sh
+docker run -d --name vault-sync-relay --restart unless-stopped -p 3000:3000 node:22-alpine sh -c "mkdir -p /app && cd /app && echo '{\"type\":\"module\"}' > package.json && wget -qO server.js https://raw.githubusercontent.com/faizulahasun-cloud/vault-sync/master/server/server.js && npm install ws --silent && node server.js"
+```
+
 ## Install with BRAT (easiest, works on iPhone)
 
 1. In Obsidian, install the community plugin **Obsidian42 - BRAT** and enable it.
@@ -27,10 +47,17 @@ BRAT installs from the latest GitHub release. For each new version, publish a re
 
 ## How it behaves
 
-- Markdown and `.txt` files are merged character by character. Other files (images, PDFs, canvases) are synced whole, newest change wins, up to a size limit you set (default 10 MB).
+- Only the file types on your allow list sync (default: `md`, `txt`, `pdf`; change it in settings, or empty it to sync everything). Markdown and `.txt` files are merged character by character; PDFs and any other allowed files are synced whole, newest change wins, up to a size limit you set (default 10 MB). You can also skip whole folders.
 - Dot folders such as `.obsidian` are never synced, so plugin settings stay per device.
-- If two vaults create the same new file independently, one version wins and the other is saved next to it as `name (conflict ...)`.
+- If two vaults create a file with the same name but different text, nothing is lost. By default both versions go into that one note between `<<<<<<<`, `=======` and `>>>>>>>` lines (like git), so there is no extra file; delete the lines you do not want. A setting switches this to a separate `(conflict ...)` note instead.
 - A device that was offline catches up when it reconnects, from the relay's short-lived queue or from another online device.
+
+## Privacy and network use
+
+- The plugin connects only to the relay URL you enter, over a WebSocket. It has no accounts, ads, telemetry or payments.
+- Notes and attachments are encrypted on your device with a key made from your passphrase before they leave it. The relay and anyone watching the network see only encrypted data and its size.
+- The plugin reads and writes files only inside the vault it is installed in.
+- Your passphrase and relay URL are stored in the plugin's `data.json` in that vault.
 
 ## Limits to know about
 

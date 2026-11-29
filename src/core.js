@@ -71,3 +71,8 @@ export class Sync {
     if (t === 1) this.send(2, Y.encodeStateVector(this.o.doc), true);
   }
 }
+
+export const conflictText = (mine, theirs, device) => {
+  const nl = (s) => (s === '' || s.endsWith('\n') ? s : s + '\n');
+  return `<<<<<<< ${device} (created on this device)\n${nl(mine)}=======\n${nl(theirs)}>>>>>>> other device\n`;
+};

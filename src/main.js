@@ -1,11 +1,16 @@
-import { Plugin, PluginSettingTab, Setting, Notice, TFile } from 'obsidian';
+import { Plugin, PluginSettingTab, Setting, Notice, TFile, Platform } from 'obsidian';
 import * as Y from 'yjs';
-import { Sync, b64 } from './core.js';
+import { Sync, b64, conflictText } from './core.js';
 
-const DEF = { url: '', token: '', pass: '', device: '', maxMB: 10, skipFolders: '', skipExt: 'exe,dll,msi,asar,pak,dat,bin,iso,zip,7z', epoch: '', since: 0, sentSv: '', known: [] };
+const DEF = {
+  url: '', token: '', pass: '', device: '', deviceName: '', maxMB: 10,
+  allowExt: 'md,txt,pdf', // only these file types sync; empty = every type
+  skipFolders: '', onConflict: 'markers', epoch: '', since: 0, sentSv: '', known: [],
+};
 const TEXT = /\.(md|txt)$/i; // merged character by character; everything else is "newest wins"
 const hidden = (p) => p.split('/').some((s) => s.startsWith('.')); // never touch .obsidian or other dot folders
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+const list = (x) => (x || '').split(',').map((v) => v.trim()).filter(Boolean);
 
 export default class VaultSync extends Plugin {
   async onload() {
@@ -20,6 +25,10 @@ export default class VaultSync extends Plugin {
   onunload() { this.teardown(); }
   status(s) { this.bar.setText('Vault Sync: ' + s); }
   get statePath() { return this.manifest.dir + '/state.bin'; }
+  deviceName() {
+    if (this.d.deviceName) return this.d.deviceName;
+    return Platform.isIosApp ? 'iPhone or iPad' : Platform.isAndroidApp ? 'Android' : Platform.isMacOS ? 'Mac' : Platform.isWin ? 'Windows PC' : 'Linux';
+  }
   saveSoon() { clearTimeout(this.st); this.st = setTimeout(() => this.flush(), 2000); }
   async flush() {
     this.d.known = [...this.known]; await this.saveData(this.d);
@@ -61,7 +70,9 @@ export default class VaultSync extends Plugin {
   async reconcile() {
     const seen = new Set();
     for (const f of this.app.vault.getFiles()) if (!this.skipped(f.path)) { seen.add(f.path); await this.safe(() => this.pushLocal(f), f.path); }
-    this.doc.transact(() => { for (const p of this.known) if (!seen.has(p) && this.files.has(p)) this.files.delete(p); }, 'local');
+    const gone = [];
+    for (const p of this.known) if (!seen.has(p) && !this.skipped(p) && this.files.has(p) && !(await this.app.vault.adapter.exists(p))) gone.push(p);
+    if (gone.length) this.doc.transact(() => gone.forEach((p) => this.files.delete(p)), 'local'); // really deleted here while we were away
     this.known = new Set(seen);
     for (const p of [...this.files.keys()]) await this.safe(() => this.pullRemote(p), p);
   }
@@ -69,11 +80,11 @@ export default class VaultSync extends Plugin {
   async safe(fn, label) { // one bad file must never stop the others
     try { await fn(); } catch (e) { this.failed = (this.failed || 0) + 1; console.warn('Vault Sync: could not sync', label, e); }
   }
-  skipped(p) { // dot folders, folders you list, and file types you list are never synced
+  skipped(p) { // dot folders, folders you list, and file types outside the allow list are never synced
     if (hidden(p)) return true;
-    const list = (x) => x.split(',').map((v) => v.trim()).filter(Boolean);
     if (list(this.d.skipFolders).some((f) => { f = f.replace(/^\/|\/$/g, ''); return p === f || p.startsWith(f + '/'); })) return true;
-    return list(this.d.skipExt).map((v) => v.toLowerCase()).includes(p.split('.').pop().toLowerCase());
+    const allow = list(this.d.allowExt).map((v) => v.toLowerCase().replace(/^\./, ''));
+    return allow.length > 0 && !allow.includes(p.split('.').pop().toLowerCase());
   }
   queue(f) {
     clearTimeout(this.timers.get(f.path));
@@ -109,21 +120,27 @@ export default class VaultSync extends Plugin {
       if (ev.target === this.files) {
         for (const [key, c] of ev.changes.keys) {
           if (c.action === 'delete') await this.safe(() => this.remoteDelete(key), key);
-          else { if (c.action === 'update') await this.safe(() => this.keepIfReplaced(key), key); todo.add(key); }
+          else { if (c.action === 'update') await this.safe(() => this.sameNameConflict(key), key); todo.add(key); }
         }
       } else if (ev.path.length) todo.add(ev.path[0]);
     }
     for (const p of todo) await this.safe(() => this.pullRemote(p), p);
   }
-  // Two devices created the same new file independently: keep this device's version as a copy so nothing is lost.
-  async keepIfReplaced(path) {
+  // The same new file was created on two devices with different text. Nothing is thrown away:
+  // by default both versions go into the one note between conflict markers (like git), or into a separate "conflict" note.
+  async sameNameConflict(path) {
     const mine = this.last.get(path), v = this.files.get(path);
-    if (mine !== undefined && v instanceof Y.Text && v.toString() !== mine) await this.copyOut(path, mine);
-  }
-  async copyOut(path, content) {
-    const i = path.lastIndexOf('.'), at = i > 0 ? i : path.length;
-    const name = `${path.slice(0, at)} (conflict ${new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-')})${path.slice(at)}`;
-    await this.mkdirs(name); await this.app.vault.create(name, content);
+    if (mine === undefined || !(v instanceof Y.Text)) return;
+    const theirs = v.toString(); if (theirs === mine) return;
+    if (this.d.onConflict === 'copy') {
+      const i = path.lastIndexOf('.'), at = i > 0 ? i : path.length;
+      const name = `${path.slice(0, at)} (conflict ${this.deviceName()} ${new Date().toISOString().slice(0, 10)})${path.slice(at)}`;
+      await this.mkdirs(name); await this.app.vault.create(name, mine);
+      new Notice(`Vault Sync: "${path}" exists on two devices with different text. Your version was saved as "${name}".`, 12000);
+    } else {
+      this.applyDiff(v, theirs, conflictText(mine, theirs, this.deviceName()));
+      new Notice(`Vault Sync: "${path}" exists on two devices with different text. Both versions are in the note between <<<<<<< and >>>>>>> lines. Keep what you want and delete the marker lines.`, 12000);
+    }
   }
   async remoteDelete(path) {
     if (this.skipped(path)) return;
@@ -156,15 +173,19 @@ class Tab extends PluginSettingTab {
   constructor(app, p) { super(app, p); this.p = p; }
   display() {
     const c = this.containerEl, p = this.p, d = p.d; c.empty();
+    const save = async () => { await p.saveData(d); };
     c.createEl('p', { text: 'Your notes are encrypted on this device before they leave it. The relay server only passes the encrypted edits along. Use the same server and passphrase in every vault you want to sync.' });
-    new Setting(c).setName('Relay server URL').setDesc('For example https://your-relay.example.com').addText((t) => t.setValue(d.url).onChange(async (v) => { d.url = v.trim(); await p.saveData(d); }));
-    new Setting(c).setName('Server token').setDesc('Only if you set SERVER_TOKEN on your relay.').addText((t) => { t.inputEl.type = 'password'; t.setValue(d.token).onChange(async (v) => { d.token = v.trim(); await p.saveData(d); }); });
+    new Setting(c).setName('Relay server URL').setDesc('For example https://your-relay.example.com').addText((t) => t.setValue(d.url).onChange(async (v) => { d.url = v.trim(); await save(); }));
+    new Setting(c).setName('Server token').setDesc('Only if you set SERVER_TOKEN on your relay.').addText((t) => { t.inputEl.type = 'password'; t.setValue(d.token).onChange(async (v) => { d.token = v.trim(); await save(); }); });
     new Setting(c).setName('Passphrase').setDesc('Identical in every vault. It cannot be recovered, so store it safely. Use a long one.')
-      .addText((t) => { t.setValue(d.pass).onChange(async (v) => { d.pass = v; await p.saveData(d); }); })
-      .addButton((b) => b.setButtonText('Generate').onClick(async () => { d.pass = b64(crypto.getRandomValues(new Uint8Array(24))); await p.saveData(d); this.display(); new Notice('Passphrase generated. Copy it from the box and paste it into your other vaults.', 8000); }));
-    new Setting(c).setName('Largest attachment to sync (MB)').addText((t) => t.setValue(String(d.maxMB)).onChange(async (v) => { d.maxMB = Math.max(1, +v || 10); await p.saveData(d); }));
-    new Setting(c).setName('Folders to skip').setDesc('Comma separated, for example: Archive, Big downloads').addText((t) => t.setValue(d.skipFolders).onChange(async (v) => { d.skipFolders = v; await p.saveData(d); }));
-    new Setting(c).setName('File types to skip').setDesc('Comma separated extensions.').addText((t) => t.setValue(d.skipExt).onChange(async (v) => { d.skipExt = v; await p.saveData(d); }));
+      .addText((t) => { t.setValue(d.pass).onChange(async (v) => { d.pass = v; await save(); }); })
+      .addButton((b) => b.setButtonText('Generate').onClick(async () => { d.pass = b64(crypto.getRandomValues(new Uint8Array(24))); await save(); this.display(); new Notice('Passphrase generated. Copy it from the box and paste it into your other vaults.', 8000); }));
+    new Setting(c).setName('File types to sync').setDesc('Only these extensions are synced, separated by commas. Leave empty to sync every type.').addText((t) => t.setValue(d.allowExt).onChange(async (v) => { d.allowExt = v; await save(); }));
+    new Setting(c).setName('Folders to skip').setDesc('Comma separated, for example: Archive, Big downloads').addText((t) => t.setValue(d.skipFolders).onChange(async (v) => { d.skipFolders = v; await save(); }));
+    new Setting(c).setName('Largest non-text file to sync (MB)').setDesc('Applies to PDFs and other files that are not plain text.').addText((t) => t.setValue(String(d.maxMB)).onChange(async (v) => { d.maxMB = Math.max(1, +v || 10); await save(); }));
+    new Setting(c).setName('Same file name on two devices').setDesc('When a new file with the same name but different text is created on two devices.')
+      .addDropdown((dd) => dd.addOption('markers', 'Keep both in one note, between conflict markers').addOption('copy', 'Save mine as a separate conflict note').setValue(d.onConflict).onChange(async (v) => { d.onConflict = v; await save(); }));
+    new Setting(c).setName('Device name').setDesc('Shown in conflict markers. Leave empty to use ' + p.deviceName() + '.').addText((t) => t.setValue(d.deviceName).onChange(async (v) => { d.deviceName = v.trim(); await save(); }));
     new Setting(c).addButton((b) => b.setButtonText('Save and connect').setCta().onClick(() => p.restart()));
   }
 }

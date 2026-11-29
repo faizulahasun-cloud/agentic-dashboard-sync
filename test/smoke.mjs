@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from '../server/node_modules/ws/wrapper.mjs';
 import * as Y from '../node_modules/yjs/dist/yjs.mjs';
-import { Sync } from '../src/core.js';
+import { Sync, conflictText } from '../src/core.js';
 
 const PORT = 3111, URL_ = `http://127.0.0.1:${PORT}`;
 const srv = spawn('node', ['server/server.js'], { cwd: fileURLToPath(new URL('..', import.meta.url)), env: { ...process.env, PORT } , stdio: 'ignore' });
@@ -41,5 +41,6 @@ check('offline edits on both sides merge', A.text() === B.text() && A.text() ===
 
 const C = device('carol', 'a different passphrase'); await C.s.start(); await sleep(1000);
 check('different passphrase never sees the notes', C.text() === '');
+check('conflict markers keep both versions', (() => { const x = conflictText('mine', 'theirs', 'iPhone'); return x.includes('<<<<<<< iPhone') && x.includes('mine') && x.includes('=======') && x.includes('theirs') && x.includes('>>>>>>> other device'); })());
 [A, B, C].forEach((d) => d.s.stop()); srv.kill();
 process.exit(results.every(Boolean) ? 0 : 1);
