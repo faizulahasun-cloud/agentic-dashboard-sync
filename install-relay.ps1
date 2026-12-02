@@ -1,8 +1,8 @@
-# One-command installer for the Vault Sync relay on Windows (needs Node.js 20+).
-#   irm https://raw.githubusercontent.com/faizulahasun-cloud/vault-sync/master/install-relay.ps1 | iex
+# One-command installer for the Agentic Dashboard Sync relay on Windows (needs Node.js 20+).
+#   irm https://raw.githubusercontent.com/faizulahasun-cloud/Agentic-Dashboard-Sync/master/install-relay.ps1 | iex
 # Optional environment variables: PORT (default 3000), SERVER_TOKEN, VAULT_SYNC_DIR (default ~\vault-sync-relay).
 $ErrorActionPreference = 'Stop'
-$repo = 'faizulahasun-cloud/vault-sync'
+$repo = 'faizulahasun-cloud/Agentic-Dashboard-Sync'
 $branch = if ($env:VAULT_SYNC_BRANCH) { $env:VAULT_SYNC_BRANCH } else { 'master' }
 $dir = if ($env:VAULT_SYNC_DIR) { $env:VAULT_SYNC_DIR } else { Join-Path $HOME 'vault-sync-relay' }
 $port = if ($env:PORT) { $env:PORT } else { '3000' }
@@ -22,6 +22,6 @@ $p.Id | Set-Content relay.pid
 Start-Sleep 2
 try { Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$port/stats" | Out-Null }
 catch { throw "The relay did not start. See $dir\relay.err" }
-"Vault Sync relay is running on port $port (pid $($p.Id)), installed in $dir"
+"Agentic Dashboard Sync relay is running on port $port (pid $($p.Id)), installed in $dir"
 'Next: put it behind HTTPS, then enter that URL in the plugin.'
 "Stop it with: Stop-Process -Id $($p.Id)"
