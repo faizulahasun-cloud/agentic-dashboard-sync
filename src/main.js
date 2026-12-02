@@ -15,7 +15,7 @@ const list = (x) => (x || '').split(',').map((v) => v.trim()).filter(Boolean);
 const exts = (x) => (x || '').toLowerCase().split(/[\s,;]+/).map((v) => v.replace(/^\*/, '')).filter(Boolean).map((v) => (v.startsWith('.') ? v : '.' + v));
 const extOf = (p) => { const m = /\.[^./]+$/.exec(p); return m ? m[0].toLowerCase() : ''; };
 
-export default class VaultSync extends Plugin {
+export default class AgenticDashboardSync extends Plugin {
   async onload() {
     this.d = Object.assign({}, DEF, await this.loadData());
     if (!this.d.device) this.d.device = crypto.randomUUID();
