@@ -1,7 +1,11 @@
 {
-  "name": "vault-sync-relay",
+  "name": "agentic-dashboard-sync-relay",
   "version": "0.1.0",
   "type": "module",
-  "scripts": { "start": "node server.js" },
-  "dependencies": { "ws": "^8.18.0" }
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
 }
