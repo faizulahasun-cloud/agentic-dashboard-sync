@@ -1,10 +1,10 @@
 # One-command installer for the Agentic Dashboard Sync relay on Windows (needs Node.js 20+).
-#   irm https://raw.githubusercontent.com/faizulahasun-cloud/Agentic-Dashboard-Sync/master/install-relay.ps1 | iex
-# Optional environment variables: PORT (default 3000), SERVER_TOKEN, VAULT_SYNC_DIR (default ~\vault-sync-relay).
+#   irm https://raw.githubusercontent.com/faizulahasun-cloud/agentic-dashboard-sync/master/install-relay.ps1 | iex
+# Optional environment variables: PORT (default 3000), SERVER_TOKEN, AGENTIC_DASHBOARD_SYNC_DIR (default ~\agentic-dashboard-sync-relay).
 $ErrorActionPreference = 'Stop'
-$repo = 'faizulahasun-cloud/Agentic-Dashboard-Sync'
-$branch = if ($env:VAULT_SYNC_BRANCH) { $env:VAULT_SYNC_BRANCH } else { 'master' }
-$dir = if ($env:VAULT_SYNC_DIR) { $env:VAULT_SYNC_DIR } else { Join-Path $HOME 'vault-sync-relay' }
+$repo = 'faizulahasun-cloud/agentic-dashboard-sync'
+$branch = if ($env:AGENTIC_DASHBOARD_SYNC_BRANCH) { $env:AGENTIC_DASHBOARD_SYNC_BRANCH } else { 'master' }
+$dir = if ($env:AGENTIC_DASHBOARD_SYNC_DIR) { $env:AGENTIC_DASHBOARD_SYNC_DIR } else { Join-Path $HOME 'agentic-dashboard-sync-relay' }
 $port = if ($env:PORT) { $env:PORT } else { '3000' }
 $raw = "https://raw.githubusercontent.com/$repo/$branch/server"
 
