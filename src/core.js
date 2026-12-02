@@ -8,7 +8,7 @@ const hex = (u) => [...u].map((x) => x.toString(16).padStart(2, '0')).join('');
 // One passphrase gives an encryption key AND an unguessable room id. The server learns neither the passphrase nor the key.
 export async function deriveKeys(pass) {
   const base = await crypto.subtle.importKey('raw', enc.encode(pass), 'PBKDF2', false, ['deriveBits']);
-  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('obsidian-vault-sync-v1'), iterations: 200000 }, base, 512));
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('agentic-dashboard-sync-v1'), iterations: 200000 }, base, 512));
   const key = await crypto.subtle.importKey('raw', bits.slice(0, 32), 'AES-GCM', false, ['encrypt', 'decrypt']);
   return { key, room: hex(bits.slice(32)) };
 }
