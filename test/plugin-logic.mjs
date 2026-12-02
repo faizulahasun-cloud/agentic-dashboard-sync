@@ -18,12 +18,15 @@ new Function('module', 'exports', 'require', fs.readFileSync(new URL('../.tmp/ma
 const P = (m.exports.default || m.exports).prototype;
 const ok = []; const check = (n, v) => { ok.push(v); console.log(v ? 'PASS' : 'FAIL', n); };
 
-const mk = (d) => ({ d: { allowExt: 'md,txt,pdf', skipFolders: '', onConflict: 'markers', deviceName: '', ...d }, skipped: P.skipped, deviceName: P.deviceName });
+const mk = (d) => ({ d: { allowExt: '.md .txt .pdf', skipFolders: '', onConflict: 'markers', deviceName: '', ...d }, skipped: P.skipped, deviceName: P.deviceName });
 let p = mk({ skipFolders: 'Obsidian, Research' });
 check('allow list: md, txt, pdf sync', !p.skipped('a.md') && !p.skipped('folder/b.txt') && !p.skipped('c.PDF'));
 check('allow list: png, exe, canvas are not synced', p.skipped('c.png') && p.skipped('x.exe') && p.skipped('d.canvas'));
 check('dot folders never sync', p.skipped('.obsidian/x.md') && p.skipped('a/.hidden/b.md'));
 check('skipped folders (and their children) are not synced', p.skipped('Obsidian/readme.md') && p.skipped('Research/a/b.md') && !p.skipped('Researchers.md'));
+p = mk({ allowExt: '.md .pdf .mp4' });
+check('dotted list: .md .pdf .mp4 sync, others do not', !p.skipped('a.md') && !p.skipped('v/clip.MP4') && !p.skipped('b.pdf') && p.skipped('c.txt') && p.skipped('README'));
+check('old comma form still works', !mk({ allowExt: 'md,pdf' }).skipped('a.md') && mk({ allowExt: 'md,pdf' }).skipped('a.png'));
 check('empty allow list syncs every file type', !mk({ allowExt: '' }).skipped('pic.png'));
 
 async function conflict(mode) {
