@@ -1,4 +1,4 @@
-// Vault Sync relay. It never sees note content: every message is encrypted by the plugins.
+// Agentic Dashboard Sync relay. It never sees note content: every message is encrypted by the plugins.
 // It keeps no files. It holds encrypted edits in memory only until every known device has acknowledged them.
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -30,7 +30,7 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({ rooms: rooms.size, queuedMessages: queued }));
   }
   res.writeHead(200, { 'content-type': 'text/plain' });
-  res.end('Vault Sync relay is running.\nIt stores no notes, only encrypted undelivered edits in memory.\n');
+  res.end('Agentic Dashboard Sync relay is running.\nIt stores no notes, only encrypted undelivered edits in memory.\n');
 });
 
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1048576 });
@@ -70,4 +70,4 @@ wss.on('connection', (ws, req) => {
 });
 
 setInterval(() => wss.clients.forEach((c) => { if (!c.alive) return c.terminate(); c.alive = false; c.ping(); }), 30000);
-server.listen(process.env.PORT || 3000, () => console.log('vault-sync relay up, epoch', epoch));
+server.listen(process.env.PORT || 3000, () => console.log('agentic-dashboard-sync relay up, epoch', epoch));
