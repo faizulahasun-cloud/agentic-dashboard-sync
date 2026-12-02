@@ -1,10 +1,10 @@
 #!/usr/bin/env sh
 # One-command installer for the Agentic Dashboard Sync relay (Linux, macOS, any Unix shell with Node.js 20+).
-#   curl -fsSL https://raw.githubusercontent.com/faizulahasun-cloud/Agentic-Dashboard-Sync/master/install-relay.sh | sh
-# Optional environment variables: PORT (default 3000), SERVER_TOKEN, VAULT_SYNC_DIR (default ~/vault-sync-relay).
+#   curl -fsSL https://raw.githubusercontent.com/faizulahasun-cloud/agentic-dashboard-sync/master/install-relay.sh | sh
+# Optional environment variables: PORT (default 3000), SERVER_TOKEN, AGENTIC_DASHBOARD_SYNC_DIR (default ~/agentic-dashboard-sync-relay).
 set -eu
-REPO="faizulahasun-cloud/Agentic-Dashboard-Sync"; BRANCH="${VAULT_SYNC_BRANCH:-master}"
-DIR="${VAULT_SYNC_DIR:-$HOME/vault-sync-relay}"; PORT="${PORT:-3000}"
+REPO="faizulahasun-cloud/agentic-dashboard-sync"; BRANCH="${AGENTIC_DASHBOARD_SYNC_BRANCH:-master}"
+DIR="${AGENTIC_DASHBOARD_SYNC_DIR:-$HOME/agentic-dashboard-sync-relay}"; PORT="${PORT:-3000}"
 RAW="https://raw.githubusercontent.com/$REPO/$BRANCH/server"
 
 command -v node >/dev/null 2>&1 || { echo "Node.js 20 or newer is required: https://nodejs.org"; exit 1; }
