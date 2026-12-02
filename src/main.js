@@ -4,13 +4,16 @@ import { Sync, b64, conflictText } from './core.js';
 
 const DEF = {
   url: '', token: '', pass: '', device: '', deviceName: '', maxMB: 10,
-  allowExt: 'md,txt,pdf', // only these file types sync; empty = every type
+  allowExt: '.md .txt .pdf', // only these file types sync, written as .extension separated by spaces; empty = every type
   skipFolders: '', onConflict: 'markers', epoch: '', since: 0, sentSv: '', known: [],
 };
 const TEXT = /\.(md|txt)$/i; // merged character by character; everything else is "newest wins"
 const hidden = (p) => p.split('/').some((s) => s.startsWith('.')); // never touch .obsidian or other dot folders
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const list = (x) => (x || '').split(',').map((v) => v.trim()).filter(Boolean);
+// Normalize dotted, wildcard, comma, semicolon, or whitespace-separated extension lists.
+const exts = (x) => (x || '').toLowerCase().split(/[\s,;]+/).map((v) => v.replace(/^\*/, '')).filter(Boolean).map((v) => (v.startsWith('.') ? v : '.' + v));
+const extOf = (p) => { const m = /\.[^./]+$/.exec(p); return m ? m[0].toLowerCase() : ''; };
 
 export default class VaultSync extends Plugin {
   async onload() {
@@ -83,8 +86,8 @@ export default class VaultSync extends Plugin {
   skipped(p) { // dot folders, folders you list, and file types outside the allow list are never synced
     if (hidden(p)) return true;
     if (list(this.d.skipFolders).some((f) => { f = f.replace(/^\/|\/$/g, ''); return p === f || p.startsWith(f + '/'); })) return true;
-    const allow = list(this.d.allowExt).map((v) => v.toLowerCase().replace(/^\./, ''));
-    return allow.length > 0 && !allow.includes(p.split('.').pop().toLowerCase());
+    const allow = exts(this.d.allowExt);
+    return allow.length > 0 && !allow.includes(extOf(p));
   }
   queue(f) {
     clearTimeout(this.timers.get(f.path));
@@ -180,7 +183,7 @@ class Tab extends PluginSettingTab {
     new Setting(c).setName('Passphrase').setDesc('Identical in every vault. It cannot be recovered, so store it safely. Use a long one.')
       .addText((t) => { t.setValue(d.pass).onChange(async (v) => { d.pass = v; await save(); }); })
       .addButton((b) => b.setButtonText('Generate').onClick(async () => { d.pass = b64(crypto.getRandomValues(new Uint8Array(24))); await save(); this.display(); new Notice('Passphrase generated. Copy it from the box and paste it into your other vaults.', 8000); }));
-    new Setting(c).setName('File types to sync').setDesc('Only these extensions are synced, separated by commas. Leave empty to sync every type.').addText((t) => t.setValue(d.allowExt).onChange(async (v) => { d.allowExt = v; await save(); }));
+    new Setting(c).setName('File types to sync').setDesc('Write each type with its dot, separated by spaces, for example: .md .pdf .mp4. Only these are synced. Leave empty to sync every type.').addText((t) => t.setPlaceholder('.md .txt .pdf').setValue(exts(d.allowExt).join(' ')).onChange(async (v) => { d.allowExt = exts(v).join(' '); await save(); }));
     new Setting(c).setName('Folders to skip').setDesc('Comma separated, for example: Archive, Big downloads').addText((t) => t.setValue(d.skipFolders).onChange(async (v) => { d.skipFolders = v; await save(); }));
     new Setting(c).setName('Largest non-text file to sync (MB)').setDesc('Applies to PDFs and other files that are not plain text.').addText((t) => t.setValue(String(d.maxMB)).onChange(async (v) => { d.maxMB = Math.max(1, +v || 10); await save(); }));
     new Setting(c).setName('Same file name on two devices').setDesc('When a new file with the same name but different text is created on two devices.')
