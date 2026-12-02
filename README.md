@@ -1,4 +1,4 @@
-# Vault Sync
+# Agentic Dashboard Sync
 
 Live sync between Obsidian vaults, through a relay **you** host. Free, open, no accounts, no limits.
 
@@ -13,7 +13,7 @@ Live sync between Obsidian vaults, through a relay **you** host. Free, open, no 
 1. **Host the relay** (`server/`). Any host that runs Node 20+ and supports WebSockets works:
    `cd server && npm install && npm start`. It listens on `PORT` (default 3000). Put it behind HTTPS.
    Optional environment variables: `SERVER_TOKEN` (stops strangers using your relay), `MAX_QUEUE_MB` (default 100), `TTL_DAYS` (default 30).
-2. **Install the plugin** in each vault with [BRAT](#install-with-brat-easiest-works-on-iphone), or manually: download `main.js` and `manifest.json` from the [latest release](../../releases/latest) into `<vault>/.obsidian/plugins/vault-sync/` (use your vault's config folder if you changed it), then enable **Vault Sync**.
+2. **Install the plugin** in each vault with [BRAT](#install-with-brat-easiest-works-on-iphone), or manually: download `main.js` and `manifest.json` from the [latest release](../../releases/latest) into `<vault>/.obsidian/plugins/Agentic-Dashboard-Sync/` (use your vault's config folder if you changed it), then enable **Agentic Dashboard Sync**.
 3. **Configure** in the plugin settings: relay URL, optional server token, and one passphrase (use *Generate* in the first vault, paste it into the others).
 
 ## Install the relay with one command
@@ -21,27 +21,27 @@ Live sync between Obsidian vaults, through a relay **you** host. Free, open, no 
 Needs Node.js 20 or newer. Linux or macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/faizulahasun-cloud/vault-sync/master/install-relay.sh | sh
+curl -fsSL https://raw.githubusercontent.com/faizulahasun-cloud/Agentic-Dashboard-Sync/master/install-relay.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/faizulahasun-cloud/vault-sync/master/install-relay.ps1 | iex
+irm https://raw.githubusercontent.com/faizulahasun-cloud/Agentic-Dashboard-Sync/master/install-relay.ps1 | iex
 ```
 
-This installs the relay into `~/vault-sync-relay` and starts it on port 3000 (set `PORT=8080` before the command to pick another port, or `SERVER_TOKEN=...` for an optional access token). Put it behind HTTPS, for example with a Caddy or nginx reverse proxy or your host's HTTPS, and enter that URL in the plugin. To keep it running after reboots, use your host's service manager, or Docker:
+This installs the relay into `~/agentic-dashboard-sync-relay` and starts it on port 3000 (set `PORT=8080` before the command to pick another port, or `SERVER_TOKEN=...` for an optional access token). Put it behind HTTPS, for example with a Caddy or nginx reverse proxy or your host's HTTPS, and enter that URL in the plugin. To keep it running after reboots, use your host's service manager, or Docker:
 
 ```sh
-docker run -d --name vault-sync-relay --restart unless-stopped -p 3000:3000 node:22-alpine sh -c "mkdir -p /app && cd /app && echo '{\"type\":\"module\"}' > package.json && wget -qO server.js https://raw.githubusercontent.com/faizulahasun-cloud/vault-sync/master/server/server.js && npm install ws --silent && node server.js"
+docker run -d --name agentic-dashboard-sync-relay --restart unless-stopped -p 3000:3000 node:22-alpine sh -c "mkdir -p /app && cd /app && echo '{\"type\":\"module\"}' > package.json && wget -qO server.js https://raw.githubusercontent.com/faizulahasun-cloud/Agentic-Dashboard-Sync/master/server/server.js && npm install ws --silent && node server.js"
 ```
 
 ## Install with BRAT (easiest, works on iPhone)
 
 1. In Obsidian, install the community plugin **Obsidian42 - BRAT** and enable it.
-2. Open BRAT's settings, choose **Add beta plugin**, and paste `faizulahasun-cloud/vault-sync`.
-3. Pick the latest version, then turn on **Vault Sync** under Community plugins.
-4. Open Vault Sync's settings and enter your relay URL and passphrase (see *Set up*).
+2. Open BRAT's settings, choose **Add beta plugin**, and paste `faizulahasun-cloud/Agentic-Dashboard-Sync`.
+3. Pick the latest version, then turn on **Agentic Dashboard Sync** under Community plugins.
+4. Open Agentic Dashboard Sync's settings and enter your relay URL and passphrase (see *Set up*).
 
 BRAT installs from the latest GitHub release. For each new version, publish a release whose tag matches `version` in `manifest.json` and attach `main.js` and `manifest.json` to it.
 
