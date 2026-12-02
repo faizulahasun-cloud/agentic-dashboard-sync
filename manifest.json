@@ -1,9 +1,9 @@
 {
   "id": "vault-sync",
-  "name": "Vault Sync",
+  "name": "Agentic Dashboard Sync",
   "version": "0.1.1",
   "minAppVersion": "1.4.0",
   "description": "Live, end-to-end encrypted sync between your vaults through a relay server you host yourself.",
-  "author": "Vault Sync contributors",
+  "author": "Agentic Dashboard Sync contributors",
   "isDesktopOnly": false
 }
