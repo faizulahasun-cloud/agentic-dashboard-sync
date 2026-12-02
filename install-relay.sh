@@ -1,9 +1,9 @@
 #!/usr/bin/env sh
-# One-command installer for the Vault Sync relay (Linux, macOS, any Unix shell with Node.js 20+).
-#   curl -fsSL https://raw.githubusercontent.com/faizulahasun-cloud/vault-sync/master/install-relay.sh | sh
+# One-command installer for the Agentic Dashboard Sync relay (Linux, macOS, any Unix shell with Node.js 20+).
+#   curl -fsSL https://raw.githubusercontent.com/faizulahasun-cloud/Agentic-Dashboard-Sync/master/install-relay.sh | sh
 # Optional environment variables: PORT (default 3000), SERVER_TOKEN, VAULT_SYNC_DIR (default ~/vault-sync-relay).
 set -eu
-REPO="faizulahasun-cloud/vault-sync"; BRANCH="${VAULT_SYNC_BRANCH:-master}"
+REPO="faizulahasun-cloud/Agentic-Dashboard-Sync"; BRANCH="${VAULT_SYNC_BRANCH:-master}"
 DIR="${VAULT_SYNC_DIR:-$HOME/vault-sync-relay}"; PORT="${PORT:-3000}"
 RAW="https://raw.githubusercontent.com/$REPO/$BRANCH/server"
 
@@ -21,7 +21,7 @@ echo $! > relay.pid
 sleep 2
 
 if curl -fsS "http://127.0.0.1:$PORT/stats" >/dev/null 2>&1; then
-  echo "Vault Sync relay is running on port $PORT (pid $(cat relay.pid)), installed in $DIR"
+  echo "Agentic Dashboard Sync relay is running on port $PORT (pid $(cat relay.pid)), installed in $DIR"
   echo "Next: put it behind HTTPS (for example a Caddy or nginx reverse proxy, or your host's HTTPS), then enter that URL in the plugin."
   echo "Stop it with: kill \$(cat $DIR/relay.pid)     Logs: $DIR/relay.log"
 else
