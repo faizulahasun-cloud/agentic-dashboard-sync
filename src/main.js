@@ -23,7 +23,7 @@ export default class VaultSync extends Plugin {
     this.app.workspace.onLayoutReady(() => this.restart());
   }
   onunload() { this.teardown(); }
-  status(s) { this.bar.setText('Vault Sync: ' + s); }
+  status(s) { this.bar.setText('Agentic Dashboard Sync: ' + s); }
   get statePath() { return this.manifest.dir + '/state.bin'; }
   deviceName() {
     if (this.d.deviceName) return this.d.deviceName;
@@ -48,7 +48,7 @@ export default class VaultSync extends Plugin {
     this.doc = new Y.Doc(); this.files = this.doc.getMap('files');
     try { if (await vault.adapter.exists(this.statePath)) Y.applyUpdate(this.doc, new Uint8Array(await vault.adapter.readBinary(this.statePath)), 'remote'); } catch (e) { console.warn('state not loaded', e); }
     this.failed = 0; await this.reconcile(); this.saveSoon();
-    if (this.failed) new Notice(`Vault Sync: ${this.failed} file(s) could not be synced (for example names Windows cannot create). The rest is syncing. Details are in the developer console.`, 10000);
+    if (this.failed) new Notice(`Agentic Dashboard Sync: ${this.failed} file(s) could not be synced (for example names Windows cannot create). The rest is syncing. Details are in the developer console.`, 10000);
     this.doc.on('update', () => this.saveSoon());
     const obs = (events, tr) => { if (tr.origin !== 'local') this.onRemote(events); };
     this.files.observeDeep(obs); this.unobserve = () => this.files.unobserveDeep(obs);
@@ -78,7 +78,7 @@ export default class VaultSync extends Plugin {
   }
 
   async safe(fn, label) { // one bad file must never stop the others
-    try { await fn(); } catch (e) { this.failed = (this.failed || 0) + 1; console.warn('Vault Sync: could not sync', label, e); }
+    try { await fn(); } catch (e) { this.failed = (this.failed || 0) + 1; console.warn('Agentic Dashboard Sync: could not sync', label, e); }
   }
   skipped(p) { // dot folders, folders you list, and file types outside the allow list are never synced
     if (hidden(p)) return true;
@@ -102,7 +102,7 @@ export default class VaultSync extends Plugin {
       else if (t.toString() !== s) this.applyDiff(t, t.toString(), s);
       this.last.set(f.path, s);
     } else {
-      if (f.stat.size > this.d.maxMB * 1048576) return new Notice(`Vault Sync: ${f.path} is over ${this.d.maxMB} MB, not synced`);
+      if (f.stat.size > this.d.maxMB * 1048576) return new Notice(`Agentic Dashboard Sync: ${f.path} is over ${this.d.maxMB} MB, not synced`);
       const u = new Uint8Array(await vault.readBinary(f)), cur = this.files.get(f.path);
       if (!(cur instanceof Uint8Array) || !same(cur, u)) this.doc.transact(() => this.files.set(f.path, u), 'local');
     }
@@ -136,10 +136,10 @@ export default class VaultSync extends Plugin {
       const i = path.lastIndexOf('.'), at = i > 0 ? i : path.length;
       const name = `${path.slice(0, at)} (conflict ${this.deviceName()} ${new Date().toISOString().slice(0, 10)})${path.slice(at)}`;
       await this.mkdirs(name); await this.app.vault.create(name, mine);
-      new Notice(`Vault Sync: "${path}" exists on two devices with different text. Your version was saved as "${name}".`, 12000);
+      new Notice(`Agentic Dashboard Sync: "${path}" exists on two devices with different text. Your version was saved as "${name}".`, 12000);
     } else {
       this.applyDiff(v, theirs, conflictText(mine, theirs, this.deviceName()));
-      new Notice(`Vault Sync: "${path}" exists on two devices with different text. Both versions are in the note between <<<<<<< and >>>>>>> lines. Keep what you want and delete the marker lines.`, 12000);
+      new Notice(`Agentic Dashboard Sync: "${path}" exists on two devices with different text. Both versions are in the note between <<<<<<< and >>>>>>> lines. Keep what you want and delete the marker lines.`, 12000);
     }
   }
   async remoteDelete(path) {
