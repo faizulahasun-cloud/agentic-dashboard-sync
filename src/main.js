@@ -1,11 +1,11 @@
 import { Plugin, PluginSettingTab, Setting, Notice, TFile, Platform } from 'obsidian';
 import * as Y from 'yjs';
-import { Sync, b64, conflictText } from './core.js';
+import { Sync, b64, conflictText, deriveKeys, conflictName } from './core.js';
 
 const DEF = {
   url: '', token: '', pass: '', device: '', deviceName: '', maxMB: 10,
   allowExt: '.md .txt .pdf', // only these file types sync, written as .extension separated by spaces; empty = every type
-  skipFolders: '', onConflict: 'markers', epoch: '', since: 0, sentSv: '', known: [],
+  skipFolders: '', onConflict: 'markers', epoch: '', since: 0, sentSv: '', room: '', known: [],
 };
 const TEXT = /\.(md|txt)$/i; // merged character by character; everything else is "newest wins"
 const hidden = (p) => p.split('/').some((s) => s.startsWith('.')); // never touch .obsidian or other dot folders
@@ -38,6 +38,7 @@ export default class AgenticDashboardSync extends Plugin {
     if (this.doc) await this.app.vault.adapter.writeBinary(this.statePath, Y.encodeStateAsUpdate(this.doc).slice().buffer);
   }
   teardown() {
+    for (const t of this.timers.values()) clearTimeout(t); this.timers.clear();
     if (this.sync) this.sync.stop();
     this.sync = null; this.unobserve && this.unobserve(); this.unobserve = null;
     for (const r of this.refs || []) this.app.vault.offref(r);
@@ -50,6 +51,13 @@ export default class AgenticDashboardSync extends Plugin {
     const vault = this.app.vault;
     this.doc = new Y.Doc(); this.files = this.doc.getMap('files');
     try { if (await vault.adapter.exists(this.statePath)) Y.applyUpdate(this.doc, new Uint8Array(await vault.adapter.readBinary(this.statePath)), 'remote'); } catch (e) { console.warn('state not loaded', e); }
+    // A different passphrase is a different room and a different key, so the old cursor and snapshot vector mean nothing.
+    const keys = await deriveKeys(this.d.pass);
+    if (!this.d.room) this.d.room = keys.room; // first run, or first run after updating: record it, keep the existing cursor
+    else if (keys.room !== this.d.room) {
+      this.d.room = keys.room; this.d.epoch = ''; this.d.since = 0; this.d.sentSv = '';
+      new Notice('Agentic Dashboard Sync: passphrase changed. Every other vault must be set to the same passphrase, or it will no longer see this one.', 12000);
+    }
     this.failed = 0; await this.reconcile(); this.saveSoon();
     if (this.failed) new Notice(`Agentic Dashboard Sync: ${this.failed} file(s) could not be synced (for example names Windows cannot create). The rest is syncing. Details are in the developer console.`, 10000);
     this.doc.on('update', () => this.saveSoon());
@@ -62,7 +70,7 @@ export default class AgenticDashboardSync extends Plugin {
       vault.on('rename', (f, old) => { if (f instanceof TFile) { if (!this.skipped(old)) this.localDelete(old); q(f); } }),
     ];
     this.sync = new Sync({
-      url: this.d.url, token: this.d.token, pass: this.d.pass, device: this.d.device, doc: this.doc,
+      url: this.d.url, token: this.d.token, pass: this.d.pass, keys, device: this.d.device, doc: this.doc,
       onStatus: (s) => this.status(s),
       store: { get: () => this.d, set: (p) => { Object.assign(this.d, p); this.saveSoon(); } },
     });
@@ -91,9 +99,13 @@ export default class AgenticDashboardSync extends Plugin {
   }
   queue(f) {
     clearTimeout(this.timers.get(f.path));
-    this.timers.set(f.path, setTimeout(() => { this.timers.delete(f.path); this.pushLocal(f); }, 400));
+    this.timers.set(f.path, setTimeout(() => {
+      this.timers.delete(f.path);
+      this.safe(() => this.pushLocal(f), f.path); // a timer body cannot await, so errors must go through safe()
+    }, 400));
   }
   localDelete(path) {
+    clearTimeout(this.timers.get(path)); this.timers.delete(path); // a queued push must not outlive the file
     this.known.delete(path); this.last.delete(path);
     if (this.files.has(path)) this.doc.transact(() => this.files.delete(path), 'local');
   }
@@ -129,25 +141,44 @@ export default class AgenticDashboardSync extends Plugin {
     }
     for (const p of todo) await this.safe(() => this.pullRemote(p), p);
   }
+  async uniquePath(path) { // " 2", " 3", ... until free, so a second conflict on the same day cannot collide
+    const i = path.lastIndexOf('.'), at = i > 0 ? i : path.length;
+    const base = path.slice(0, at), ext = path.slice(at);
+    let n = 2, out = path;
+    while (await this.app.vault.adapter.exists(out)) out = `${base} ${n++}${ext}`;
+    return out;
+  }
   // The same new file was created on two devices with different text. Nothing is thrown away:
   // by default both versions go into the one note between conflict markers (like git), or into a separate "conflict" note.
   async sameNameConflict(path) {
-    const mine = this.last.get(path), v = this.files.get(path);
-    if (mine === undefined || !(v instanceof Y.Text)) return;
+    const v = this.files.get(path);
+    if (!(v instanceof Y.Text)) return;
+    let mine = this.last.get(path);
+    if (mine === undefined) { // a local file the document has never seen: created while disabled, or its push failed
+      const f = this.app.vault.getAbstractFileByPath(path);
+      if (!(f instanceof TFile)) return;
+      try { mine = await this.app.vault.read(f); } catch { return; }
+    }
     const theirs = v.toString(); if (theirs === mine) return;
     if (this.d.onConflict === 'copy') {
-      const i = path.lastIndexOf('.'), at = i > 0 ? i : path.length;
-      const name = `${path.slice(0, at)} (conflict ${this.deviceName()} ${new Date().toISOString().slice(0, 10)})${path.slice(at)}`;
-      await this.mkdirs(name); await this.app.vault.create(name, mine);
-      new Notice(`Agentic Dashboard Sync: "${path}" exists on two devices with different text. Your version was saved as "${name}".`, 12000);
-    } else {
-      this.applyDiff(v, theirs, conflictText(mine, theirs, this.deviceName()));
-      new Notice(`Agentic Dashboard Sync: "${path}" exists on two devices with different text. Both versions are in the note between <<<<<<< and >>>>>>> lines. Keep what you want and delete the marker lines.`, 12000);
+      const name = await this.uniquePath(conflictName(path, this.deviceName()));
+      try {
+        await this.mkdirs(name);
+        await this.app.vault.create(name, mine);
+        new Notice(`Agentic Dashboard Sync: "${path}" exists on two devices with different text. Your version was saved as "${name}".`, 12000);
+        return;
+      } catch (e) {
+        console.warn('Agentic Dashboard Sync: conflict copy failed, falling back to markers', name, e); // never lose text
+      }
     }
+    const cur = v.toString(); if (cur === mine) return;
+    this.applyDiff(v, cur, conflictText(mine, cur, this.deviceName()));
+    new Notice(`Agentic Dashboard Sync: "${path}" exists on two devices with different text. Both versions are in the note between <<<<<<< and >>>>>>> lines. Keep what you want and delete the marker lines.`, 12000);
   }
   async remoteDelete(path) {
     if (this.skipped(path)) return;
     const f = this.app.vault.getAbstractFileByPath(path);
+    clearTimeout(this.timers.get(path)); this.timers.delete(path); // the delete is newer than any queued local push
     this.known.delete(path); this.last.delete(path);
     if (f instanceof TFile) await this.app.vault.trash(f, true);
   }

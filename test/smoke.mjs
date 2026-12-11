@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from '../server/node_modules/ws/wrapper.mjs';
 import * as Y from '../node_modules/yjs/dist/yjs.mjs';
-import { Sync, conflictText } from '../src/core.js';
+import { Sync, conflictText, conflictName } from '../src/core.js';
 
 const PORT = 3111, URL_ = `http://127.0.0.1:${PORT}`;
 const srv = spawn('node', ['server/server.js'], { cwd: fileURLToPath(new URL('..', import.meta.url)), env: { ...process.env, PORT } , stdio: 'ignore' });
@@ -42,5 +42,25 @@ check('offline edits on both sides merge', A.text() === B.text() && A.text() ===
 const C = device('carol', 'a different passphrase'); await C.s.start(); await sleep(1000);
 check('different passphrase never sees the notes', C.text() === '');
 check('conflict markers keep both versions', (() => { const x = conflictText('mine', 'theirs', 'iPhone'); return x.includes('<<<<<<< iPhone') && x.includes('mine') && x.includes('=======') && x.includes('theirs') && x.includes('>>>>>>> other device'); })());
-[A, B, C].forEach((d) => d.s.stop()); srv.kill();
+check('conflict copy name strips path separators', conflictName('notes/todo.md', 'Mac/Work', new Date('2026-12-11T00:00:00Z')) === 'notes/todo (conflict Mac-Work 2026-12-11).md');
+check('conflict copy name keeps extensionless names intact', conflictName('Makefile', 'Linux', new Date('2026-12-11T00:00:00Z')) === 'Makefile (conflict Linux 2026-12-11)');
+
+// --- regression: a reaped room must not break offline catch-up ---
+// The room is reaped once its queue drains and every client disconnects, which is the normal end of a session.
+const D = device('dave', 'passphrase for the reap test'), E = device('erin', 'passphrase for the reap test'); // own room, apart from A and B
+await D.s.start(); await E.s.start(); await sleep(1200);
+D.doc.getText('t').insert(0, 'seed'); await sleep(600);
+D.s.stop(); E.s.stop(); await sleep(900); // queue empty + no connections -> room reaped
+await D.s.start(); await sleep(400);
+D.doc.getText('t').insert(0, 'while-away '); await sleep(700);
+await E.s.start(); await sleep(2000);
+check('offline device catches up after the room was reaped', E.text() === 'while-away seed');
+
+// --- regression: two clients sharing one device id (a copied vault) ---
+const F = device('frank', 'passphrase for the shared id test'), G = device('frank', 'passphrase for the shared id test'); // own room
+await F.s.start(); await G.s.start(); await sleep(1500);
+F.doc.getText('t').insert(0, 'from F'); await sleep(900);
+check('clients sharing a device id both receive', G.text() === 'from F');
+
+[A, B, C, D, E, F, G].forEach((d) => d.s.stop()); srv.kill();
 process.exit(results.every(Boolean) ? 0 : 1);

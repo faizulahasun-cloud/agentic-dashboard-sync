@@ -24,10 +24,10 @@ async function open(key, s) {
 
 // Message types (inside the encrypted payload): 0 = update, 1 = "send me what I lack" (expects a reply), 2 = same, no reply.
 export class Sync {
-  // o: { url, token, pass, device, doc, store:{get,set}, onStatus, WS? }
+  // o: { url, token, pass, keys?, device, doc, store:{get,set}, onStatus, WS? }
   constructor(o) { this.o = o; this.retry = 0; this.stopped = true; }
   async start() {
-    this.k = await deriveKeys(this.o.pass); this.stopped = false;
+    this.k = this.o.keys || await deriveKeys(this.o.pass); this.stopped = false;
     this.onUpdate = (u, origin) => { if (origin !== 'remote') this.send(0, u, false, true); };
     this.o.doc.on('update', this.onUpdate);
     this.connect();
@@ -46,7 +46,12 @@ export class Sync {
     };
     ws.onmessage = async (ev) => {
       const m = JSON.parse(ev.data);
-      if (m.t === 'hi') { if (m.epoch !== this.o.store.get().epoch) this.o.store.set({ epoch: m.epoch, since: 0 }); return; }
+      if (m.t === 'hi') {
+        const st2 = this.o.store.get();
+        // A rebuilt room counts from a lower seq; rewind the cursor so nothing between the two is skipped.
+        if (m.epoch !== st2.epoch || (st2.since || 0) > m.seq) this.o.store.set({ epoch: m.epoch, since: m.seq || 0 });
+        return;
+      }
       if (m.t !== 'm') return;
       try { await this.recv(m.d); } catch (e) { this.o.onStatus('cannot decrypt a message'); return; }
       if (m.seq) { this.o.store.set({ since: Math.max(m.seq, this.o.store.get().since || 0) }); ws.send(JSON.stringify({ t: 'ack', seq: m.seq })); }
@@ -75,4 +80,12 @@ export class Sync {
 export const conflictText = (mine, theirs, device) => {
   const nl = (s) => (s === '' || s.endsWith('\n') ? s : s + '\n');
   return `<<<<<<< ${device} (created on this device)\n${nl(mine)}=======\n${nl(theirs)}>>>>>>> other device\n`;
+};
+
+// Device names are free text; keep them usable as a single path segment.
+export const safeDevice = (s) => (s || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 60) || 'device';
+// Candidate name for a conflict copy. The caller uniquifies it against the vault.
+export const conflictName = (path, device, when = new Date()) => {
+  const i = path.lastIndexOf('.'), at = i > 0 ? i : path.length;
+  return `${path.slice(0, at)} (conflict ${safeDevice(device)} ${when.toISOString().slice(0, 10)})${path.slice(at)}`;
 };

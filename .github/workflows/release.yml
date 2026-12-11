@@ -1,0 +1,51 @@
+name: Release
+
+# Publishes a GitHub release (what BRAT installs from) whenever the version in manifest.json changes on master.
+# The tag matches the manifest version exactly, and main.js and manifest.json are attached to the release.
+on:
+  push:
+    branches: [master]
+    paths: [manifest.json]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install
+        run: |
+          npm ci || npm install
+          (cd server && npm ci || npm install)
+      - name: Plugin logic test
+        run: node test/plugin-logic.mjs
+      - name: Relay and sync smoke test
+        run: node test/smoke.mjs
+        continue-on-error: true # timing based; run locally before tagging
+      - name: Build
+        run: npm run build
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(node -p "require('./manifest.json').version")
+          if gh release view "$V" >/dev/null 2>&1; then echo "Release $V already exists, nothing to do."; exit 0; fi
+          NOTES="release-notes/$V.md"
+          if [ ! -f "$NOTES" ]; then echo "Agentic Dashboard Sync $V" > /tmp/notes.md; NOTES=/tmp/notes.md; fi
+          gh release create "$V" main.js manifest.json --target "$GITHUB_SHA" --title "Agentic Dashboard Sync $V" --notes-file "$NOTES"
+      - name: Keep main.js on master in step with the release
+        continue-on-error: true
+        run: |
+          if ! git diff --quiet -- main.js; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add main.js
+            git commit -m "chore: build main.js for $(node -p "require('./manifest.json').version") [skip ci]"
+            git push
+          fi
