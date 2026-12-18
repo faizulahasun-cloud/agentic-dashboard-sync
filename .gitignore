@@ -1,2 +1,9 @@
 node_modules/
 .tmp/
+.env
+.env.*
+!.env.example
+server/.env
+*.log
+relay.pid
+server/relay.pid
