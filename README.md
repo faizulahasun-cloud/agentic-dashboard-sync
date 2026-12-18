@@ -27,8 +27,8 @@ The commands below match the scripts in the root `package.json` and `server/pack
 
 **How the package scripts work:**
 
-1. Root `npm ci` installs the root dependencies using the committed root `package-lock.json).
-2. The root `postinstall` script automatically runs `npm ci --prefix server --omit=dev`. This installs the relay's production dependencies using `server/package-lock.json).
+1. Root `npm ci` installs the root dependencies using the committed root `package-lock.json`.
+2. The root `postinstall` script automatically runs `npm ci --prefix server --omit=dev`. This installs the relay's production dependencies using `server/package-lock.json`.
 3. Root `npm run build` bundles `src/main.js` with esbuild into the root `main.js` file served to Obsidian clients.
 4. Root `npm start` runs `npm --prefix server start`, which executes `node server.js` from the `server/` directory.
 
