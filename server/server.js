@@ -7,8 +7,9 @@ import pg from 'pg';
 const {Pool}=pg, scrypt=promisify(crypto.scrypt);
 const pool=new Pool({connectionString:process.env.DATABASE_URL,max:5,idleTimeoutMillis:30000,connectionTimeoutMillis:10000,keepAlive:true});
 pool.on('error',e=>console.error('Database pool error:',e.message));
-const COOKIE='__Host-vault-admin', SESSION_MS=7*864e5, MAX_QUEUE=(+process.env.MAX_QUEUE_MB||200)*1048576, TTL=(+process.env.TTL_DAYS||30)*864e5;
+const COOKIE='__Host-vault-admin', SESSION_MS=7*864e5, MAX_QUEUE=(+process.env.MAX_QUEUE_MB||32)*1048576, MAX_MESSAGE=(+process.env.MAX_MESSAGE_MB||16)*1048576, MAX_BUFFERED=4*1048576, MAX_CONNECTIONS=20, MAX_DEVICES_PER_ROOM=50, MAX_ROOMS=500, MAX_TRACKED_ROOMS=5000, TTL=(+process.env.TTL_DAYS||30)*864e5;
 const epoch=crypto.randomUUID(), rooms=new Map(), seqs=new Map(), attempts=new Map();
+let queuedBytes=0;
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 function safeEq(a,b){const x=Buffer.from(String(a??'')),y=Buffer.from(String(b??''));return x.length===y.length&&crypto.timingSafeEqual(x,y)}
 function json(res,status,data){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});res.end(JSON.stringify(data))}
@@ -67,26 +68,38 @@ return json(res,404,{error:'Not found.'})
 }
 const server=http.createServer(async(req,res)=>{try{const u=new URL(req.url,'http://'+(req.headers.host||'localhost'));
 if(u.pathname.startsWith('/api/'))return await api(req,res,u);
-if(req.method==='GET'&&u.pathname==='/stats'){let q=0;for(const r of rooms.values())q+=r.q.length;return json(res,200,{rooms:rooms.size,queuedMessages:q})}
+if(req.method==='GET'&&u.pathname==='/stats'){let q=0;for(const r of rooms.values())q+=r.q.length;return json(res,200,{rooms:rooms.size,queuedMessages:q,queuedBytes,queueLimitBytes:MAX_QUEUE,messageLimitBytes:MAX_MESSAGE})}
 if(req.method==='GET'&&u.pathname==='/healthz')return json(res,200,{ok:true});
 if(req.method==='GET'&&u.pathname==='/'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY'});return res.end(await readFile(new URL('./index.html',import.meta.url)))}
 if(req.method==='GET'&&(u.pathname==='/plugin/main.js'||u.pathname==='/plugin/manifest.json')){const f=u.pathname.endsWith('main.js')?'../main.js':'../manifest.json';res.writeHead(200,{'content-type':f.endsWith('.js')?'text/javascript; charset=utf-8':'application/json; charset=utf-8','cache-control':'no-cache','x-content-type-options':'nosniff'});return res.end(await readFile(new URL(f,import.meta.url)))}
 res.writeHead(404,{'content-type':'text/plain'});res.end('Not found.\n')
 }catch(e){console.error('Request error:',e);if(!res.headersSent)json(res,e.message==='large'?413:e.message==='json'?400:500,{error:e.message==='large'?'Request too large.':e.message==='json'?'Invalid JSON.':'Request failed.'});else res.destroy()}});
 
-const wss=new WebSocketServer({server,path:'/ws',maxPayload:200*1048576});
-const getRoom=id=>{let r=rooms.get(id);if(!r){const s=seqs.get(id);rooms.set(id,r={seq:s?s.seq:0,q:[],bytes:0,devs:s?s.devs:new Map(),conns:new Map()})}return r};
-function prune(r){const now=Date.now();for(const[d,v]of r.devs)if(now-v.seen>TTL&&!r.conns.has(d))r.devs.delete(d);const min=r.devs.size?Math.min(...[...r.devs.values()].map(v=>v.ack)):r.seq;while(r.q.length&&(r.q[0].seq<=min||r.bytes>MAX_QUEUE||now-r.q[0].t>TTL))r.bytes-=r.q.shift().d.length}
+const wss=new WebSocketServer({server,path:'/ws',maxPayload:MAX_MESSAGE});
+const getRoom=id=>{let r=rooms.get(id);if(!r){const s=seqs.get(id);rooms.set(id,r={seq:s?s.seq:0,q:[],bytes:0,devs:s?s.devs:new Map(),conns:new Map(),ids:new Map()})}return r};
+function prune(r){const now=Date.now();for(const[d,v]of r.devs)if(now-v.seen>TTL&&!r.conns.has(d))r.devs.delete(d);for(const[k,t]of r.ids)if(now-t>TTL)r.ids.delete(k);const min=r.devs.size?Math.min(...[...r.devs.values()].map(v=>v.ack)):r.seq;while(r.q.length&&(r.q[0].seq<=min||now-r.q[0].t>TTL)){const m=r.q.shift();r.bytes-=m.size;queuedBytes-=m.size}}
 wss.on('connection',async(ws,req)=>{let token='';try{const t=await pool.query('SELECT value FROM app_settings WHERE key=$1',['server_token']);token=t.rows[0]?.value||''}catch{ws.close(1011,'Authentication unavailable');return}
 const u=new URL(req.url,'http://x'),g=k=>u.searchParams.get(k)||'',id=g('room'),dev=g('device');
 if(!token||!safeEq(g('token'),token)||!/^[0-9a-f]{64}$/.test(id)||!/^[\w-]{8,64}$/.test(dev))return ws.close(4001,'denied');
-const r=getRoom(id),since=Math.min(g('epoch')===epoch?+g('since')||0:0,r.seq),socks=r.conns.get(dev)||new Set();socks.add(ws);r.conns.set(dev,socks);
+if(wss.clients.size>MAX_CONNECTIONS){ws.close(1013,'Relay connection limit reached');return}
+if(!rooms.has(id)&&rooms.size>=MAX_ROOMS){ws.close(1013,'Relay room limit reached');return}
+const r=getRoom(id);prune(r);
+if(!r.devs.has(dev)&&r.devs.size>=MAX_DEVICES_PER_ROOM){ws.close(1013,'Room device limit reached');return}
+const since=Math.min(g('epoch')===epoch?+g('since')||0:0,r.seq),socks=r.conns.get(dev)||new Set();socks.add(ws);r.conns.set(dev,socks);
 const prev=r.devs.get(dev);r.devs.set(dev,{ack:Math.min(Math.max(prev?prev.ack:0,since),r.seq),seen:Date.now()});seqs.set(id,{seq:r.seq,devs:r.devs,seen:Date.now()});
-ws.alive=true;ws.on('pong',()=>ws.alive=true);ws.send(JSON.stringify({t:'hi',epoch,seq:r.seq}));for(const m of r.q)if(m.seq>since)ws.send(JSON.stringify({t:'m',seq:m.seq,d:m.d}));
-const others=msg=>{const s=JSON.stringify(msg);for(const group of r.conns.values())for(const peer of group)if(peer!==ws&&peer.readyState===1)peer.send(s)};
-ws.on('message',raw=>{let m;try{m=JSON.parse(raw)}catch{return}const me=r.devs.get(dev);if(me)me.seen=Date.now();
+ws.alive=true;ws.on('pong',()=>ws.alive=true);ws.send(JSON.stringify({t:'hi',epoch,seq:r.seq}));for(const m of r.q)if(m.seq>since){if(ws.bufferedAmount>MAX_BUFFERED){ws.close(1013,'Slow consumer; reconnect to resume');break}ws.send(JSON.stringify({t:'m',seq:m.seq,d:m.d}))}
+const others=msg=>{const s=JSON.stringify(msg);for(const group of r.conns.values())for(const peer of group)if(peer!==ws&&peer.readyState===1){if(peer.bufferedAmount>MAX_BUFFERED){peer.close(1013,'Slow consumer; reconnect to resume');continue}peer.send(s)}};
+ws.on('message',(raw,isBinary)=>{let m;try{if(isBinary)return;m=JSON.parse(raw)}catch{return}const me=r.devs.get(dev);if(me)me.seen=Date.now();
 if(m.t==='ack'){if(me)me.ack=Math.max(me.ack,+m.seq||0);prune(r)}
-else if(m.t==='m'&&typeof m.d==='string'){if(m.e)return others({t:'m',d:m.d});const seq=++r.seq;seqs.set(id,{seq,devs:r.devs,seen:Date.now()});r.q.push({seq,d:m.d,t:Date.now()});r.bytes+=m.d.length;if(me)me.ack=Math.max(me.ack,seq);others({t:'m',seq,d:m.d});prune(r)}});
+else if(m.t==='m'&&typeof m.d==='string'){
+  const size=Buffer.byteLength(m.d,'utf8'), messageId=typeof m.id==='string'&&m.id.length<=128?m.id:'';
+  const dedupeKey=messageId?dev+':'+messageId:'';
+  if(dedupeKey&&r.ids.has(dedupeKey)){ws.send(JSON.stringify({t:'sent',id:messageId}));return}
+  if(size>MAX_MESSAGE){if(messageId)ws.send(JSON.stringify({t:'error',id:messageId,code:'too_large'}));ws.close(1009,'Message exceeds relay limit');return}
+  if(m.e){others({t:'m',d:m.d});if(messageId)ws.send(JSON.stringify({t:'sent',id:messageId}));return}
+  if(queuedBytes+size>MAX_QUEUE){if(messageId)ws.send(JSON.stringify({t:'error',id:messageId,code:'queue_full'}));ws.close(1013,'Relay queue full; retry later');return}
+  const seq=++r.seq;seqs.set(id,{seq,devs:r.devs,seen:Date.now()});r.q.push({seq,d:m.d,size,t:Date.now()});r.bytes+=size;queuedBytes+=size;if(dedupeKey){r.ids.set(dedupeKey,Date.now());while(r.ids.size>10000)r.ids.delete(r.ids.keys().next().value)}if(me)me.ack=Math.max(me.ack,seq);others({t:'m',seq,d:m.d});if(messageId)ws.send(JSON.stringify({t:'sent',id:messageId}));prune(r);if(seqs.size>MAX_TRACKED_ROOMS){for(const k of seqs.keys()){if(seqs.size<=MAX_TRACKED_ROOMS)break;if(!rooms.has(k))seqs.delete(k)}}
+}});
 ws.on('close',()=>{const group=r.conns.get(dev);if(group){group.delete(ws);if(!group.size)r.conns.delete(dev)}prune(r);if(!r.conns.size&&!r.q.length)rooms.delete(id)})});
 setInterval(()=>{wss.clients.forEach(c=>{if(!c.alive)return c.terminate();c.alive=false;c.ping()});const now=Date.now();for(const[id,s]of seqs)if(!rooms.has(id)&&now-s.seen>TTL)seqs.delete(id);for(const[k,a]of attempts)if(now-a.first>900000)attempts.delete(k)},30000).unref();
 await initDB();server.listen(process.env.PORT||3000,()=>console.log('vault-sync relay and admin dashboard ready',epoch));

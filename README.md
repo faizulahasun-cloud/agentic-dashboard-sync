@@ -53,8 +53,8 @@ Set secrets through the hosting platform's environment/secret settings. Never co
 | `ADMIN_SETUP_CODE` | Yes for first admin claim | One-time administrator claim code. The claim endpoint is disabled unless this value is at least 32 characters. |
 | `PORT` | Usually platform-provided | HTTP/WebSocket listener port; defaults to `3000` locally. |
 | `SERVER_TOKEN` | No | Optional initial relay token. If supplied, it must be at least 32 characters. If omitted, the server generates a random token when initializing the database. |
-| `MAX_QUEUE_MB` | No | In-memory queue limit in MiB; defaults to `200`. |
-| `TTL_DAYS` | No | Retention period used for queued messages and inactive device state; defaults to `30` days. |
+| `MAX_QUEUE_MB` | No | Global in-memory queue limit across all rooms; defaults to `32` MiB. |
+| `MAX_MESSAGE_MB` | No | Maximum WebSocket message size in MiB; defaults to `16` MiB. |\n| `TTL_DAYS` | No | Retention period used for queued messages and inactive device state; defaults to `30` days. |
 
 Generate a high-entropy setup code locally. For example, with OpenSSL:
 
@@ -142,7 +142,7 @@ node --check server/server.js
 node test/plugin-logic.mjs
 ```
 
-The root `npm ci` runs the root `postinstall` script, which installs the server's production dependencies. The GitHub Actions workflow currently also runs `npm ci --prefix server` explicitly after the root install; that repeats the server install but is not required for a normal deployment.
+The root `npm ci` runs the root `postinstall` script, which installs the server's production dependencies. CI uses the same single installation path.
 
 The relay integration test (`node test/smoke.mjs`) requires `DATABASE_URL` to point to a **disposable PostgreSQL test database**. The test creates and drops a temporary `sync_test_*` schema, so the database user must have permission to create and drop schemas.
 
@@ -153,11 +153,12 @@ GitHub Actions runs plugin and PostgreSQL-backed integration tests against an is
 ## Relay behavior and limitations
 
 - The relay forwards encrypted messages and temporarily queues them in process memory for offline devices.
-- The queue is not persisted to PostgreSQL. A relay restart, redeployment, or process loss can discard unacknowledged queued messages.
+- Tracked updates are marked sent only after the relay acknowledges accepting them. The client resends unacknowledged Yjs state after reconnect; duplicate Yjs updates are safe to apply.
+- The queue is not persisted to PostgreSQL. A relay restart, redeployment, or process loss discards queued messages; clients detect a new relay epoch and re-seed it from their local Yjs state when they reconnect. At least one participating device must retain the data.
 - The relay is not a backup. Keep independent backups of important vault data.
-- Queue capacity and retention are controlled by `MAX_QUEUE_MB` and `TTL_DAYS`.
+- Queue capacity is a global byte budget controlled by `MAX_QUEUE_MB`; individual WebSocket messages are limited by `MAX_MESSAGE_MB`. Slow consumers are disconnected so they can resume from the relay queue. Retention is controlled by `TTL_DAYS`.
 - The plugin syncs supported file types; Obsidian's `.obsidian` configuration folder is excluded.
-- The relay forwards client updates; conflict handling and applying file changes are performed by the Obsidian clients.
+- The relay forwards client updates; conflict handling and applying file changes are performed by the Obsidian clients. The relay limits active connections, rooms, devices per room, payload size, buffered sends, and the global offline queue to bound memory use.
 
 ## Privacy and secret handling
 
