@@ -1,98 +1,118 @@
 # Agentic Dashboard Sync
 
-Live, end-to-end encrypted sync between Obsidian vaults through a relay you host.
+Live, end-to-end encrypted synchronization between Obsidian vaults through a relay you host.
 
-- Edits are encrypted on the device before transmission. The relay does not receive note text, file names, or the vault passphrase.
-- A single Node.js application serves both the human administrator dashboard and the WebSocket relay.
-- An administrator can sign in, reveal or copy the active relay token, and rotate it.
-- PostgreSQL stores administrator accounts, hashed sessions, and the active relay token. Queued encrypted sync messages are held in relay-process memory only.
+- The Obsidian plugin encrypts sync payloads before sending them to the relay.
+- One Node.js application serves the administrator dashboard, WebSocket relay, health endpoint, and plugin download files.
+- The administrator can claim the initial account, sign in, view/copy the relay token, and rotate it.
+- PostgreSQL stores the administrator account, hashed login sessions, and active relay token.
+- Offline-device messages are queued in relay-process memory. The relay queue is not durable storage or a backup.
 
-## Ample deployment (recommended)
+## Ample deployment
 
-Deploy this repository as **one Node.js application** and provision **one separate PostgreSQL database**. The dashboard and relay are not separate applications.
+Deploy this repository as **one Node.js application** from the repository root. Attach a PostgreSQL database and provide its connection string as `DATABASE_URL`. The dashboard and WebSocket relay run in the same application; do not deploy them as separate apps.
 
-Configure the application to deploy from this repository's root directory. The server serves the administrator dashboard at `/`, the WebSocket endpoint at `/ws`, and the Obsidian plugin files from the repository root.
+### Build and runtime configuration
 
-### Runtime and commands
+The commands below match the scripts in the root `package.json` and `server/package.json`.
 
-- Node.js 20 or newer.
-- Install command: `npm ci`.
-- Start command: `npm start`.
-- The root `postinstall` script installs the server's production dependencies. Do not configure a second install command for `server/`.
-- Attach a PostgreSQL database and provide its connection string as `DATABASE_URL`.
-- Let the hosting platform provide `PORT`; the server listens on that port (or port 3000 when running locally).
-
-### Required environment variables
-
-Set these in the hosting platform's secret/environment settings. **Do not commit their values to GitHub or put them in source files.**
-
-| Variable | Purpose |
+| Setting | Value |
 |---|---|
-| `DATABASE_URL` | PostgreSQL connection string. Required. |
-| `ADMIN_SETUP_CODE` | One-time first-administrator claim code. Required; use a cryptographically random value of at least 32 characters. |
+| Repository | `faizulahasun-cloud/agentic-dashboard-sync` |
+| Root / working directory | Repository root |
+| Node.js | 20 or newer |
+| Install command | `npm ci` |
+| Build command | `npm run build` |
+| Start command | `npm start` |
 
-Generate a setup code securely rather than inventing a memorable password. For example, on a machine with OpenSSL:
+**How the package scripts work:**
+
+1. Root `npm ci` installs the root dependencies using the committed root `package-lock.json).
+2. The root `postinstall` script automatically runs `npm ci --prefix server --omit=dev`. This installs the relay's production dependencies using `server/package-lock.json).
+3. Root `npm run build` bundles `src/main.js` with esbuild into the root `main.js` file served to Obsidian clients.
+4. Root `npm start` runs `npm --prefix server start`, which executes `node server.js` from the `server/` directory.
+
+Do not configure a second/manual server dependency-install step: the root `postinstall` already performs it. The server requires the root `main.js`, root `manifest.json`, and `server/index.html` files to be present in the deployed workspace.
+
+The server listens on the platform-provided `PORT`, or port `3000` when run locally. It exposes:
+- Administrator dashboard: `/`
+- Health check: `/healthz`
+- WebSocket relay: `/ws`
+- Obsidian plugin bundle: `/plugin/main.js`
+- Obsidian plugin manifest: `/plugin/manifest.json`
+
+Use HTTPS for the public application URL so browser sessions and WebSocket connections use secure transport.
+
+### Environment variables
+
+Set secrets through the hosting platform's environment/secret settings. Never commit their values to GitHub, put them in source files, or print them in deployment logs.
+
+| Variable | Required? | Behavior |
+|---|---|---|
+| `DATABASE_URL` | Yes | PostgreSQL connection string. The server exits during startup if it is missing. |
+| `ADMIN_SETUP_CODE` | Yes for first admin claim | One-time administrator claim code. The claim endpoint is disabled unless this value is at least 32 characters. |
+| `PORT` | Usually platform-provided | HTTP/WebSocket listener port; defaults to `3000` locally. |
+| `SERVER_TOKEN` | No | Optional initial relay token. If supplied, it must be at least 32 characters. If omitted, the server generates a random token when initializing the database. |
+| `MAX_QUEUE_MB` | No | In-memory queue limit in MiB; defaults to `200`. |
+| `TTL_DAYS` | No | Retention period used for queued messages and inactive device state; defaults to `30` days. |
+
+Generate a high-entropy setup code locally. For example, with OpenSSL:
 
 ```sh
 openssl rand -base64 36
 ```
 
-Copy the generated value directly into the platform's secret setting. Do not publish it in deployment logs or commit it.
+Put the generated value directly into the platform's secret setting. Do not paste it into GitHub issues, commits, or chat.
 
-### Optional environment variables
-
-| Variable | Default | Purpose |
-|---|---:|---|
-| `PORT` | Platform-provided or 3000 | HTTP and WebSocket listener port. |
-| `SERVER_TOKEN` | Generated automatically | Optional initial relay token. If omitted, the server generates a cryptographically random token during first database initialization. |
-| `MAX_QUEUE_MB` | 200 | Maximum in-memory queued-message size per relay process. |
-| `TTL_DAYS` | 30 | Maximum age of queued messages and inactive device records. |
-
-The server creates its PostgreSQL tables automatically at startup. It does not create an administrator account automatically.
+The server creates its required PostgreSQL tables at startup. It does not create an administrator account automatically.
 
 ### First administrator setup
 
-1. Deploy the application with `DATABASE_URL` and `ADMIN_SETUP_CODE` configured.
+1. Deploy with `DATABASE_URL` and an `ADMIN_SETUP_CODE` of at least 32 characters.
 2. Open the application's root URL over HTTPS.
-3. While no administrator account exists, the dashboard displays the one-time administrator claim form.
-4. Enter the setup code and choose an administrator User ID and password. The User ID must be 3–64 characters using lowercase letters, numbers, dots, underscores, or hyphens. The password must be at least 12 characters.
-5. After the first account is claimed, the setup form is permanently disabled for that database.
+3. Before an administrator account exists, the dashboard presents the one-time claim form.
+4. Enter the setup code and choose a User ID and password.
+5. The User ID must be 3–64 characters and contain only lowercase letters, numbers, dots, underscores, or hyphens. The password must be 12–256 characters.
+6. Once claimed, the database's administrator account prevents another initial claim.
 
-Keep the PostgreSQL database when redeploying. Deleting or replacing it removes the administrator account and stored relay token and causes first-time setup to run again.
+Keep the same PostgreSQL database when redeploying if you want to retain the administrator account and relay token. Replacing the database removes those records and requires first-time administrator setup again.
 
 ### Administrator login and relay-token management
 
-After signing in, the dashboard lets the administrator reveal or copy the active relay token and rotate it.
+After signing in, the dashboard allows the administrator to reveal/copy the active relay token and rotate it.
 
-Rotation generates a new random token and closes existing WebSocket connections. Update the relay token in **every** Obsidian vault after rotation; devices still using the previous token cannot reconnect.
+Rotation generates a new random token in PostgreSQL and closes existing WebSocket connections. Update the relay token in **every** Obsidian vault after rotation; clients still using the previous token will be rejected.
 
-The dashboard and relay share the same application origin. The admin API rejects cross-origin state-changing requests. The administrator session cookie is HttpOnly, Secure, and SameSite=Strict. Passwords and session tokens are stored as hashes.
+The administrator session cookie is HttpOnly, Secure, and SameSite=Strict. Passwords are stored using scrypt hashes, and session tokens are stored as hashes. The admin API checks request origin for state-changing operations and limits repeated failed login attempts.
 
 ## Obsidian plugin setup
 
-Install the plugin in each vault using BRAT or by copying the repository's root `main.js` and `manifest.json` into:
+Install the plugin in each vault using BRAT or by placing the built `main.js` and `manifest.json` in:
 
 ```text
 <vault>/.obsidian/plugins/agentic-dashboard-sync/
 ```
 
-Enable **Agentic Dashboard Sync**. In the plugin settings, enter:
+Enable **Agentic Dashboard Sync**. In plugin settings, configure:
 
-- **Relay URL:** the application's base URL. The plugin connects to its `/ws` WebSocket endpoint.
-- **Server token:** the active token shown in the administrator dashboard.
-- **Vault passphrase:** create a strong passphrase for the first vault and use the exact same passphrase in every vault that should sync with it.
+- **Relay URL:** the application's base URL.
+- **Server token:** the active token displayed by the administrator dashboard.
+- **Vault passphrase:** use the same passphrase on every vault that should share the same encrypted sync room.
 
-The relay token and vault passphrase are different secrets. The relay token authenticates devices to the server; the vault passphrase encrypts and decrypts vault data. Both vaults must use the same relay URL, relay token, and vault passphrase.
+The relay token and vault passphrase are different secrets. The relay token authenticates a device to the server; the vault passphrase is used by the plugin for vault encryption. All participating vaults must use the same relay URL, server token, and vault passphrase.
+
+The deployed plugin files are also available at `/plugin/main.js` and `/plugin/manifest.json`.
 
 ## Local development
 
-Requires Node.js 20 or newer and a PostgreSQL database. Set `DATABASE_URL` to a real PostgreSQL connection string before starting the server, and set an `ADMIN_SETUP_CODE` of at least 32 characters.
+Requirements: Node.js 20 or newer and a PostgreSQL database.
+
+From the repository root:
 
 ### macOS / Linux (bash)
 
 ```sh
 npm ci
-# Rebuild the Obsidian plugin bundle when you have changed files under src/.
 npm run build
 export DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE'
 export ADMIN_SETUP_CODE="$(openssl rand -base64 36 | tr -d '\n')"
@@ -103,54 +123,47 @@ npm start
 
 ```powershell
 npm ci
-# Rebuild the Obsidian plugin bundle when you have changed files under src/.
 npm run build
 $env:DATABASE_URL = 'postgresql://USER:PASSWORD@HOST:5432/DATABASE'
 $env:ADMIN_SETUP_CODE = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(36))
 npm start
 ```
 
-Replace the example database URL with your own local PostgreSQL connection string. Keep credentials in your local environment; do not paste them into chat or commit them.
-
-Open the local server URL in a browser. Production deployments must serve the dashboard and WebSocket endpoint over HTTPS/WSS.
+Replace the example database URL with your own PostgreSQL connection string. Keep credentials in your local environment; do not commit them.
 
 ## Tests
 
-Install dependencies from the repository root:
+Run commands from the repository root.
 
 ```sh
 npm ci
+npm run build
 node --check server/server.js
 node test/plugin-logic.mjs
 ```
 
-The root install runs the server's production dependency installation through its `postinstall` script.
+The root `npm ci` runs the root `postinstall` script, which installs the server's production dependencies. The GitHub Actions workflow currently also runs `npm ci --prefix server` explicitly after the root install; that repeats the server install but is not required for a normal deployment.
 
-The end-to-end relay test requires `DATABASE_URL` to point to a **disposable PostgreSQL test database**. The test creates a temporary schema, runs its checks in that schema, and drops the schema when complete. The database user must have permission to create and drop schemas.
+The relay integration test (`node test/smoke.mjs`) requires `DATABASE_URL` to point to a **disposable PostgreSQL test database**. The test creates and drops a temporary `sync_test_*` schema, so the database user must have permission to create and drop schemas.
 
-With `DATABASE_URL` set in your environment, run:
+**Never run the integration test against a production database.** If the test process is forcibly terminated before cleanup, inspect and remove any leftover `sync_test_*` schema from the disposable test database.
 
-```sh
-node test/smoke.mjs
-```
-
-**Never run the end-to-end test against a production database.** If the test process is forcibly terminated before cleanup, remove its temporary `sync_test_*` schema from the disposable test database.
-
-GitHub Actions runs the plugin and PostgreSQL-backed integration tests against an isolated PostgreSQL service. A failed test blocks the CI job and release workflow.
+GitHub Actions runs plugin and PostgreSQL-backed integration tests against an isolated PostgreSQL service.
 
 ## Relay behavior and limitations
 
-- The relay forwards encrypted messages and temporarily queues them in memory for offline devices.
-- The relay is not a backup. A process restart, redeployment, or loss of the relay process can clear queued messages. Keep another synced device available and maintain independent backups of important vault data.
-- Devices must use the same vault passphrase to decrypt the shared vault.
-- The plugin only syncs file types on its allow list; dot folders such as `.obsidian` are excluded.
-- The WebSocket protocol uses `/ws` with the existing room, device, epoch, sequence, token, message, and acknowledgement fields.
+- The relay forwards encrypted messages and temporarily queues them in process memory for offline devices.
+- The queue is not persisted to PostgreSQL. A relay restart, redeployment, or process loss can discard unacknowledged queued messages.
+- The relay is not a backup. Keep independent backups of important vault data.
+- Queue capacity and retention are controlled by `MAX_QUEUE_MB` and `TTL_DAYS`.
+- The plugin syncs supported file types; Obsidian's `.obsidian` configuration folder is excluded.
+- The relay forwards client updates; conflict handling and applying file changes are performed by the Obsidian clients.
 
 ## Privacy and secret handling
 
-The relay sees connection metadata and encrypted message payloads, not plaintext note contents or the vault passphrase. The administrator can view the relay token only after authenticated dashboard access.
+The relay receives encrypted sync payloads and connection metadata. It needs the relay token to authenticate clients but does not need the vault passphrase to forward encrypted payloads.
 
-Never commit production environment values, administrator setup codes, database URLs, or relay tokens to this repository. If a secret is exposed, rotate or replace it.
+Never commit production environment values, administrator setup codes, database URLs, relay tokens, or private keys. If a secret is exposed, rotate or replace it.
 
 ## License
 
