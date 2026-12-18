@@ -12,11 +12,10 @@ const epoch=crypto.randomUUID(), rooms=new Map(), seqs=new Map(), attempts=new M
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
 function safeEq(a,b){const x=Buffer.from(String(a??'')),y=Buffer.from(String(b??''));return x.length===y.length&&crypto.timingSafeEqual(x,y)}
 function json(res,status,data){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer'});res.end(JSON.stringify(data))}
-function cookies(h=''){const o={};for(const p of h.split(';')){const i=p.indexOf('=');if(i>0)o[p.slice(0,i).trim()]=decodeURIComponent(p.slice(i+1).trim())}return o}
+function cookies(h=''){const o={};for(const p of h.split(';')){const i=p.indexOf('=');if(i>0){try{o[p.slice(0,i).trim()]=decodeURIComponent(p.slice(i+1).trim())}catch{}}}return o}
 function setCookie(res,v){res.setHeader('Set-Cookie',`${COOKIE}=${encodeURIComponent(v)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=604800`)}
 function clearCookie(res){res.setHeader('Set-Cookie',`${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`)}
-const APP_ORIGIN='https://2a7x2unpv3xx.ample.run';
-function originOK(req){try{return new URL(req.headers.origin).origin===APP_ORIGIN}catch{return false}}
+function originOK(req){try{const origin=new URL(req.headers.origin);const host=String(req.headers['x-forwarded-host']||req.headers.host||'').split(',')[0].trim().toLowerCase();const forwarded=String(req.headers['x-forwarded-proto']||'').split(',')[0].trim().toLowerCase();const proto=forwarded||(host.startsWith('localhost:')||host.startsWith('127.0.0.1:')?'http':'https');return !!host&&origin.host.toLowerCase()===host&&origin.protocol===proto+':'}catch{return false}}
 async function body(req){let s='';for await(const c of req){s+=c;if(s.length>8192)throw Error('large')}try{return s?JSON.parse(s):{}}catch{throw Error('json')}}
 async function hashPassword(p){const salt=crypto.randomBytes(16).toString('hex'),d=await scrypt(p,salt,64,{N:32768,r:8,p:1,maxmem:128*1024*1024});return 'scrypt$'+salt+'$'+Buffer.from(d).toString('hex')}
 async function checkPassword(p,h){const [alg,salt,v]=String(h).split('$');if(alg!=='scrypt'||!salt||!v)return false;const a=Buffer.from(await scrypt(p,salt,64,{N:32768,r:8,p:1,maxmem:128*1024*1024})),b=Buffer.from(v,'hex');return a.length===b.length&&crypto.timingSafeEqual(a,b)}
@@ -27,10 +26,13 @@ CREATE TABLE IF NOT EXISTS admin_users(id SMALLINT PRIMARY KEY CHECK(id=1),usern
 CREATE TABLE IF NOT EXISTS admin_sessions(token_hash CHAR(64) PRIMARY KEY,user_id SMALLINT NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,expires_at TIMESTAMPTZ NOT NULL,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW());
 CREATE INDEX IF NOT EXISTS admin_sessions_expiry_idx ON admin_sessions(expires_at);
 CREATE TABLE IF NOT EXISTS app_settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW());`);
-const seed=process.env.SERVER_TOKEN??'';
+const configuredToken=String(process.env.SERVER_TOKEN||'');if(configuredToken&&configuredToken.length<32)throw Error('SERVER_TOKEN must be at least 32 characters.');
+const seed=configuredToken||crypto.randomBytes(32).toString('base64url');
 await pool.query('INSERT INTO app_settings(key,value) VALUES($1,$2) ON CONFLICT(key) DO NOTHING',['server_token',seed]);
+await pool.query('UPDATE app_settings SET value=$1,updated_at=NOW() WHERE key=$2 AND length(value)<32',[seed,'server_token']);
 await pool.query('DELETE FROM admin_sessions WHERE expires_at<=NOW()')}
 function failKey(req,u){return (req.socket.remoteAddress||'unknown')+':'+u.toLowerCase()}
+function recordFailure(k,a){const now=Date.now();if(!a||now-a.first>=900000)attempts.set(k,{count:1,first:now});else a.count++;if(attempts.size>5000){for(const[key,v]of attempts)if(now-v.first>=900000)attempts.delete(key);while(attempts.size>5000)attempts.delete(attempts.keys().next().value)}}
 async function api(req,res,url){
 const p=url.pathname;
 if(req.method==='GET'&&p==='/api/admin/status'){const r=await pool.query('SELECT 1 FROM admin_users WHERE id=1');return json(res,200,{claimed:r.rowCount>0})}
@@ -53,7 +55,7 @@ if(p==='/api/admin/login'){
 const u=String(b.username||'').trim().toLowerCase(),pw=String(b.password||''),k=failKey(req,u),a=attempts.get(k);
 if(a&&a.count>=8&&Date.now()-a.first<900000)return json(res,429,{error:'Too many attempts. Wait 15 minutes.'});
 const r=await pool.query('SELECT id,username,password_hash FROM admin_users WHERE id=1 AND username=$1',[u]),user=r.rows[0];
-if(!user||!(await checkPassword(pw,user.password_hash))){if(!a||Date.now()-a.first>=900000)attempts.set(k,{count:1,first:Date.now()});else a.count++;return json(res,401,{error:'Invalid User ID or password.'})}
+if(!user||!(await checkPassword(pw,user.password_hash))){recordFailure(k,a);return json(res,401,{error:'Invalid User ID or password.'})}
 attempts.delete(k);await session(user.id,res);return json(res,200,{ok:true,username:user.username})}
 if(p==='/api/admin/logout'){const raw=cookies(req.headers.cookie)[COOKIE];if(raw)await pool.query('DELETE FROM admin_sessions WHERE token_hash=$1',[sha(raw)]);clearCookie(res);return json(res,200,{ok:true})}
 }
@@ -68,7 +70,7 @@ if(u.pathname.startsWith('/api/'))return await api(req,res,u);
 if(req.method==='GET'&&u.pathname==='/stats'){let q=0;for(const r of rooms.values())q+=r.q.length;return json(res,200,{rooms:rooms.size,queuedMessages:q})}
 if(req.method==='GET'&&u.pathname==='/healthz')return json(res,200,{ok:true});
 if(req.method==='GET'&&u.pathname==='/'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','referrer-policy':'no-referrer','x-frame-options':'DENY'});return res.end(await readFile(new URL('./index.html',import.meta.url)))}
-if(req.method==='GET'&&(u.pathname==='/plugin/main.js'||u.pathname==='/plugin/manifest.json')){const f=u.pathname.endsWith('main.js')?'./plugin/main.js':'./plugin/manifest.json';res.writeHead(200,{'content-type':f.endsWith('.js')?'text/javascript; charset=utf-8':'application/json; charset=utf-8','x-content-type-options':'nosniff'});return res.end(await readFile(new URL(f,import.meta.url)))}
+if(req.method==='GET'&&(u.pathname==='/plugin/main.js'||u.pathname==='/plugin/manifest.json')){const f=u.pathname.endsWith('main.js')?'../main.js':'../manifest.json';res.writeHead(200,{'content-type':f.endsWith('.js')?'text/javascript; charset=utf-8':'application/json; charset=utf-8','cache-control':'no-cache','x-content-type-options':'nosniff'});return res.end(await readFile(new URL(f,import.meta.url)))}
 res.writeHead(404,{'content-type':'text/plain'});res.end('Not found.\n')
 }catch(e){console.error('Request error:',e);if(!res.headersSent)json(res,e.message==='large'?413:e.message==='json'?400:500,{error:e.message==='large'?'Request too large.':e.message==='json'?'Invalid JSON.':'Request failed.'});else res.destroy()}});
 
@@ -77,7 +79,7 @@ const getRoom=id=>{let r=rooms.get(id);if(!r){const s=seqs.get(id);rooms.set(id,
 function prune(r){const now=Date.now();for(const[d,v]of r.devs)if(now-v.seen>TTL&&!r.conns.has(d))r.devs.delete(d);const min=r.devs.size?Math.min(...[...r.devs.values()].map(v=>v.ack)):r.seq;while(r.q.length&&(r.q[0].seq<=min||r.bytes>MAX_QUEUE||now-r.q[0].t>TTL))r.bytes-=r.q.shift().d.length}
 wss.on('connection',async(ws,req)=>{let token='';try{const t=await pool.query('SELECT value FROM app_settings WHERE key=$1',['server_token']);token=t.rows[0]?.value||''}catch{ws.close(1011,'Authentication unavailable');return}
 const u=new URL(req.url,'http://x'),g=k=>u.searchParams.get(k)||'',id=g('room'),dev=g('device');
-if((token&&!safeEq(g('token'),token))||!/^[0-9a-f]{64}$/.test(id)||!/^[\w-]{8,64}$/.test(dev))return ws.close(4001,'denied');
+if(!token||!safeEq(g('token'),token)||!/^[0-9a-f]{64}$/.test(id)||!/^[\w-]{8,64}$/.test(dev))return ws.close(4001,'denied');
 const r=getRoom(id),since=Math.min(g('epoch')===epoch?+g('since')||0:0,r.seq),socks=r.conns.get(dev)||new Set();socks.add(ws);r.conns.set(dev,socks);
 const prev=r.devs.get(dev);r.devs.set(dev,{ack:Math.min(Math.max(prev?prev.ack:0,since),r.seq),seen:Date.now()});seqs.set(id,{seq:r.seq,devs:r.devs,seen:Date.now()});
 ws.alive=true;ws.on('pong',()=>ws.alive=true);ws.send(JSON.stringify({t:'hi',epoch,seq:r.seq}));for(const m of r.q)if(m.seq>since)ws.send(JSON.stringify({t:'m',seq:m.seq,d:m.d}));
