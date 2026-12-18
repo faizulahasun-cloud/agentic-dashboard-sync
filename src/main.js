@@ -58,8 +58,9 @@ export default class AgenticDashboardSync extends Plugin {
       this.d.room = keys.room; this.d.epoch = ''; this.d.since = 0; this.d.sentSv = '';
       new Notice('Agentic Dashboard Sync: passphrase changed. Every other vault must be set to the same passphrase, or it will no longer see this one.', 12000);
     }
-    this.failed = 0; await this.reconcile(); this.saveSoon();
-    if (this.failed) new Notice(`Agentic Dashboard Sync: ${this.failed} file(s) could not be synced (for example names Windows cannot create). The rest is syncing. Details are in the developer console.`, 10000);
+    this.failed = 0;
+    // Observe vault and Yjs changes before asynchronous disk reconciliation. This closes
+    // the listener gap where edits during a large vault scan could otherwise be missed.
     this.doc.on('update', () => this.saveSoon());
     const obs = (events, tr) => { if (tr.origin !== 'local') this.onRemote(events); };
     this.files.observeDeep(obs); this.unobserve = () => this.files.unobserveDeep(obs);
@@ -69,6 +70,8 @@ export default class AgenticDashboardSync extends Plugin {
       vault.on('delete', (f) => { if (f instanceof TFile && !this.skipped(f.path)) this.localDelete(f.path); }),
       vault.on('rename', (f, old) => { if (f instanceof TFile) { if (!this.skipped(old)) this.localDelete(old); q(f); } }),
     ];
+    await this.reconcile(); this.saveSoon();
+    if (this.failed) new Notice(`Agentic Dashboard Sync: ${this.failed} file(s) could not be synced (for example names Windows cannot create). The rest is syncing. Details are in the developer console.`, 10000);
     this.sync = new Sync({
       url: this.d.url, token: this.d.token, pass: this.d.pass, keys, device: this.d.device, doc: this.doc,
       onStatus: (s) => this.status(s),

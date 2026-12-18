@@ -25,7 +25,7 @@ async function open(key, s) {
 // Message types (inside the encrypted payload): 0 = update, 1 = "send me what I lack" (expects a reply), 2 = same, no reply.
 export class Sync {
   // o: { url, token, pass, keys?, device, doc, store:{get,set}, onStatus, WS? }
-  constructor(o) { this.o = o; this.retry = 0; this.stopped = true; }
+  constructor(o) { this.o = o; this.retry = 0; this.stopped = true; this.sendId = 0; this.pending = new Map(); this.sendChain = Promise.resolve(); }
   async start() {
     this.k = this.o.keys || await deriveKeys(this.o.pass); this.stopped = false;
     this.onUpdate = (u, origin) => { if (origin !== 'remote') this.send(0, u, false, true); };
@@ -38,35 +38,55 @@ export class Sync {
     u.pathname = '/ws';
     for (const [k, v] of Object.entries({ room: this.k.room, device: this.o.device, epoch: st.epoch || '', since: st.since || 0, token: this.o.token || '' })) u.searchParams.set(k, v);
     const ws = (this.ws = new (this.o.WS || WebSocket)(u.toString()));
-    ws.onopen = () => {
-      this.retry = 0; this.o.onStatus('live');
-      const sv = st.sentSv ? unb64(st.sentSv) : undefined, diff = Y.encodeStateAsUpdate(this.o.doc, sv);
-      if (diff.length > 2) this.send(0, diff, false, true); // edits made while offline, queued for devices that are away
-      this.send(1, Y.encodeStateVector(this.o.doc), true);
-    };
+    ws.onopen = () => { this.retry = 0; this.o.onStatus('live'); };
     ws.onmessage = async (ev) => {
       const m = JSON.parse(ev.data);
       if (m.t === 'hi') {
-        const st2 = this.o.store.get();
-        // A rebuilt room counts from a lower seq; rewind the cursor so nothing between the two is skipped.
-        if (m.epoch !== st2.epoch || (st2.since || 0) > m.seq) this.o.store.set({ epoch: m.epoch, since: m.seq || 0 });
+        const st2 = this.o.store.get(), reset = m.epoch !== st2.epoch || (st2.since || 0) > m.seq;
+        // A relay restart or lost room sequence means its in-memory queue is gone. Re-seed it
+        // from the complete local Yjs document instead of trusting a previously acknowledged cursor.
+        if (reset) this.o.store.set({ epoch: m.epoch, since: m.seq || 0, sentSv: '' });
+        const sv = reset || !st2.sentSv ? undefined : unb64(st2.sentSv);
+        const diff = Y.encodeStateAsUpdate(this.o.doc, sv);
+        if (diff.length > 2) this.send(0, diff, false, true);
+        this.send(1, Y.encodeStateVector(this.o.doc), true);
         return;
       }
+      if (m.t === 'sent') {
+        const sv = this.pending.get(m.id);
+        if (sv) { this.pending.delete(m.id); this.o.store.set({ sentSv: sv }); }
+        return;
+      }
+      if (m.t === 'error') { this.o.onStatus(m.code === 'queue_full' ? 'relay queue full; retrying' : 'relay rejected an update'); return; }
       if (m.t !== 'm') return;
       try { await this.recv(m.d); } catch (e) { this.o.onStatus('cannot decrypt a message'); return; }
       if (m.seq) { this.o.store.set({ since: Math.max(m.seq, this.o.store.get().since || 0) }); ws.send(JSON.stringify({ t: 'ack', seq: m.seq })); }
     };
     ws.onclose = (ev) => {
+      this.pending.clear(); // only acknowledged state vectors survive reconnect
       if (this.stopped) return;
       this.o.onStatus(ev.code === 4001 ? 'denied: check server token' : 'offline, retrying');
       this.rt = setTimeout(() => this.connect(), Math.min(30000, 1000 * 2 ** this.retry++));
     };
   }
-  async send(t, b, eph, track) {
-    if (!this.ws || this.ws.readyState !== 1) return;
+  send(t, b, eph, track) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== 1) return Promise.resolve();
+    // Capture the vector synchronously with this exact update. Serialize encryption and
+    // transmission; commit the vector only after the relay acknowledges this message.
+    const snapshot = track ? b64(Y.encodeStateVector(this.o.doc)) : null;
+    const id = track ? crypto.randomUUID() : undefined;
     const p = new Uint8Array(b.length + 1); p[0] = t; p.set(b, 1);
-    this.ws.send(JSON.stringify({ t: 'm', e: eph || t !== 0 ? 1 : 0, d: await seal(this.k.key, p) }));
-    if (track) this.o.store.set({ sentSv: b64(Y.encodeStateVector(this.o.doc)) });
+    const run = async () => {
+      if (ws !== this.ws || ws.readyState !== 1) return;
+      const message = { t: 'm', e: eph || t !== 0 ? 1 : 0, d: await seal(this.k.key, p), ...(id ? { id } : {}) };
+      if (ws !== this.ws || ws.readyState !== 1) return;
+      if (id) this.pending.set(id, snapshot);
+      try { ws.send(JSON.stringify(message)); }
+      catch (e) { if (id) this.pending.delete(id); throw e; }
+    };
+    this.sendChain = this.sendChain.then(run, run).catch((e) => { this.o.onStatus('send failed; retrying'); console.warn('Agentic Dashboard Sync: send failed', e); });
+    return this.sendChain;
   }
   async recv(d) {
     const p = await open(this.k.key, d), t = p[0], b = p.subarray(1);

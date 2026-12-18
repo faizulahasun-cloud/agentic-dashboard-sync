@@ -39,10 +39,11 @@ jobs:
             server/package-lock.json
       - name: Install plugin dependencies
         run: npm ci
-      - name: Install relay dependencies
-        run: npm ci --prefix server
-      - name: Check relay syntax
-        run: node --check server/server.js
+      - name: Check source syntax
+        run: |
+          node --check server/server.js
+          node --check src/core.js
+          node --check src/main.js
       - name: Build plugin
         run: npm run build
       - name: Test plugin logic

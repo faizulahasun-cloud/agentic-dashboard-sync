@@ -1,0 +1,18 @@
+# One public Node.js application: dashboard, relay, health check and plugin assets.
+# Source: GitHub master. Secrets are supplied separately as encrypted deploy env values.
+version = 1
+project = "workspace-a8fa56"
+
+[services.vault-sync]
+path = "."
+public = true
+
+[services.vault-sync.env]
+DATABASE_URL = { database = "main" }
+ADMIN_SETUP_CODE = { secret = true }
+MAX_QUEUE_MB = "32"
+MAX_MESSAGE_MB = "16"
+TTL_DAYS = "30"
+
+[databases.main]
+engine = "postgres"

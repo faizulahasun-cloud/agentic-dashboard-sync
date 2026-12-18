@@ -23,7 +23,8 @@ await adminClient.connect();
 await adminClient.query(`CREATE SCHEMA ${schema}`);
 const testDb = new URL(process.env.DATABASE_URL);
 testDb.searchParams.set('options', `-c search_path=${schema}`);
-const srv = spawn('node', ['server/server.js'], { cwd: fileURLToPath(new URL('..', import.meta.url)), env: { ...process.env, DATABASE_URL: testDb.toString(), ADMIN_SETUP_CODE: setupCode, SERVER_TOKEN: '' , PORT }, stdio: 'ignore' });
+const serverEnv = { ...process.env, DATABASE_URL: testDb.toString(), ADMIN_SETUP_CODE: setupCode, SERVER_TOKEN: '', PORT };
+let srv = spawn('node', ['server/server.js'], { cwd: fileURLToPath(new URL('..', import.meta.url)), env: serverEnv, stdio: 'ignore' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = []; const check = (n, ok) => { results.push(ok); console.log(ok ? 'PASS' : 'FAIL', n); };
 
@@ -73,11 +74,13 @@ await A.s.start(); await B.s.start(); await sleep(1500);
 A.doc.getText('t').insert(0, 'hello world');
 await sleep(500);
 check('live edit A -> B', B.text() === 'hello world');
+check('sent state vector advances only after relay acknowledgement', !!A.st().sentSv && Buffer.from(A.st().sentSv, 'base64').equals(Buffer.from(Y.encodeStateVector(A.doc))));
 
 B.s.stop(); // B goes offline
 A.doc.getText('t').insert(5, ' brave'); A.doc.getText('t').insert(A.text().length, '!');
 await sleep(500);
-check('relay now holds undelivered edits for B', (await stats()).queuedMessages > 0);
+const queued = await stats();
+check('relay queues offline edits within a global byte budget', queued.queuedMessages > 0 && queued.queuedBytes > 0 && queued.queuedBytes <= queued.queueLimitBytes);
 await B.s.start(); await sleep(1500);
 check('B catches up after being offline', B.text() === 'hello brave world!');
 await sleep(500);
@@ -87,6 +90,17 @@ A.s.stop(); B.s.stop(); // both offline, both edit different spots
 A.doc.getText('t').insert(0, 'A: '); B.doc.getText('t').insert(B.text().length, ' (B)');
 await A.s.start(); await B.s.start(); await sleep(2000);
 check('offline edits on both sides merge', A.text() === B.text() && A.text() === 'A: hello brave world! (B)');
+for (let i = 0; i < 80; i++) A.doc.getText('t').insert(A.text().length, String(i % 10));
+await sleep(2500);
+check('rapid concurrent local updates remain ordered and converge', A.text() === B.text());
+check('acknowledged state vector includes all rapid updates', !!A.st().sentSv && Buffer.from(A.st().sentSv, 'base64').equals(Buffer.from(Y.encodeStateVector(A.doc))));
+const preRestartText = A.text();
+const oldServer = srv; oldServer.kill(); await new Promise((resolve) => oldServer.once('exit', resolve));
+srv = spawn('node', ['server/server.js'], { cwd: fileURLToPath(new URL('..', import.meta.url)), env: serverEnv, stdio: 'ignore' });
+for (let i = 0; i < 100; i++) { try { if ((await fetch(URL_ + '/healthz')).ok) break; } catch {} await sleep(100); }
+await sleep(4000);
+check('clients re-seed the relay after a server restart', A.text() === preRestartText && B.text() === preRestartText);
+check('both clients retain matching state vectors after relay recovery', A.text() === B.text());
 
 const C = device('carol', differentPass, relayToken); await C.s.start(); await sleep(1000);
 check('different passphrase never sees the notes', C.text() === '');
