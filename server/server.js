@@ -83,7 +83,7 @@ const u=new URL(req.url,'http://x'),g=k=>u.searchParams.get(k)||'',id=g('room'),
 if(!token||!safeEq(g('token'),token)||!/^[0-9a-f]{64}$/.test(id)||!/^[\w-]{8,64}$/.test(dev))return ws.close(4001,'denied');
 if(wss.clients.size>MAX_CONNECTIONS){ws.close(1013,'Relay connection limit reached');return}
 if(!rooms.has(id)&&rooms.size>=MAX_ROOMS){ws.close(1013,'Relay room limit reached');return}
-const r=getRoom(id);
+const r=getRoom(id);prune(r);
 if(!r.devs.has(dev)&&r.devs.size>=MAX_DEVICES_PER_ROOM){ws.close(1013,'Room device limit reached');return}
 const since=Math.min(g('epoch')===epoch?+g('since')||0:0,r.seq),socks=r.conns.get(dev)||new Set();socks.add(ws);r.conns.set(dev,socks);
 const prev=r.devs.get(dev);r.devs.set(dev,{ack:Math.min(Math.max(prev?prev.ack:0,since),r.seq),seen:Date.now()});seqs.set(id,{seq:r.seq,devs:r.devs,seen:Date.now()});

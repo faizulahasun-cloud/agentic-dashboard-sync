@@ -65,6 +65,7 @@ export class Sync {
     ws.onclose = (ev) => {
       this.pending.clear(); // only acknowledged state vectors survive reconnect
       if (this.stopped) return;
+      if (ev.code === 1009) { this.o.onStatus('update exceeds relay message limit; reduce file size'); return; }
       this.o.onStatus(ev.code === 4001 ? 'denied: check server token' : 'offline, retrying');
       this.rt = setTimeout(() => this.connect(), Math.min(30000, 1000 * 2 ** this.retry++));
     };
