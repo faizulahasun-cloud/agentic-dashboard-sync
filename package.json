@@ -4,12 +4,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/main.js --bundle --format=cjs --platform=browser --target=es2018 --external:obsidian --minify --outfile=main.js"
+    "build": "esbuild src/main.js --bundle --format=cjs --platform=browser --target=es2018 --external:obsidian --minify --outfile=main.js",
+    "postinstall": "npm ci --prefix server --omit=dev",
+    "start": "npm --prefix server start"
   },
   "dependencies": {
     "yjs": "^13.6.20"
   },
   "devDependencies": {
     "esbuild": "^0.24.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
