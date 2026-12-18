@@ -78,7 +78,7 @@ res.writeHead(404,{'content-type':'text/plain'});res.end('Not found.\n')
 const wss=new WebSocketServer({server,path:'/ws',maxPayload:MAX_MESSAGE});
 const getRoom=id=>{let r=rooms.get(id);if(!r){const s=seqs.get(id);rooms.set(id,r={seq:s?s.seq:0,q:[],bytes:0,devs:s?s.devs:new Map(),conns:new Map(),ids:new Map()})}return r};
 function prune(r){const now=Date.now();for(const[d,v]of r.devs)if(now-v.seen>TTL&&!r.conns.has(d))r.devs.delete(d);for(const[k,t]of r.ids)if(now-t>TTL)r.ids.delete(k);const min=r.devs.size?Math.min(...[...r.devs.values()].map(v=>v.ack)):r.seq;while(r.q.length&&(r.q[0].seq<=min||now-r.q[0].t>TTL)){const m=r.q.shift();r.bytes-=m.size;queuedBytes-=m.size}}
-wss.on('connection',async(ws,req)=>{let token='';try{const t=await pool.query('SELECT value FROM app_settings WHERE key=$1',['server_token']);token=t.rows[0]?.value||''}catch{ws.close(1011,'Authentication unavailable');return}
+wss.on('connection',async(ws,req)=>{ws.on('error',e=>console.error('WebSocket client error:',e.message));let token='';try{const t=await pool.query('SELECT value FROM app_settings WHERE key=$1',['server_token']);token=t.rows[0]?.value||''}catch{ws.close(1011,'Authentication unavailable');return}
 const u=new URL(req.url,'http://x'),g=k=>u.searchParams.get(k)||'',id=g('room'),dev=g('device');
 if(!token||!safeEq(g('token'),token)||!/^[0-9a-f]{64}$/.test(id)||!/^[\w-]{8,64}$/.test(dev))return ws.close(4001,'denied');
 if(wss.clients.size>MAX_CONNECTIONS){ws.close(1013,'Relay connection limit reached');return}
