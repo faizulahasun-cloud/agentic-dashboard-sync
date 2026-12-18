@@ -14,6 +14,10 @@ const schema = 'sync_test_' + crypto.randomBytes(6).toString('hex');
 const setupCode = crypto.randomBytes(32).toString('base64url');
 const adminPassword = crypto.randomBytes(32).toString('base64url');
 const adminUser = 'sync-test-admin';
+const sharedPass = crypto.randomBytes(32).toString('base64url');
+const differentPass = crypto.randomBytes(32).toString('base64url');
+const reapPass = crypto.randomBytes(32).toString('base64url');
+const sharedIdPass = crypto.randomBytes(32).toString('base64url');
 const adminClient = new Client({ connectionString: process.env.DATABASE_URL });
 await adminClient.connect();
 await adminClient.query(`CREATE SCHEMA ${schema}`);
@@ -23,7 +27,7 @@ const srv = spawn('node', ['server/server.js'], { cwd: fileURLToPath(new URL('..
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = []; const check = (n, ok) => { results.push(ok); console.log(ok ? 'PASS' : 'FAIL', n); };
 
-function device(name, pass = 'correct horse battery staple', token) {
+function device(name, pass, token) {
   const doc = new Y.Doc(); let st = {};
   const s = new Sync({ url: URL_, pass, token, device: name + '-device-id', doc, WS: WebSocket, onStatus: () => {},
     store: { get: () => st, set: (p) => Object.assign(st, p) } });
@@ -63,7 +67,7 @@ const oldWsUrl = new URL('/ws', URL_.replace(/^http/, 'ws'));
 oldWsUrl.searchParams.set('room', 'a'.repeat(64)); oldWsUrl.searchParams.set('device', 'old-device'); oldWsUrl.searchParams.set('token', initialToken);
 const oldTokenClose = await new Promise(resolve => { const ws = new WebSocket(oldWsUrl); const timer = setTimeout(() => { ws.terminate(); resolve(-1); }, 3000); ws.on('close', code => { clearTimeout(timer); resolve(code); }); ws.on('error', () => { clearTimeout(timer); resolve(-1); }); });
 check('old relay token is rejected after rotation', oldTokenClose === 4001);
-const A = device('alice', 'correct horse battery staple', relayToken), B = device('bobby', 'correct horse battery staple', relayToken);
+const A = device('alice', sharedPass, relayToken), B = device('bobby', sharedPass, relayToken);
 await A.s.start(); await B.s.start(); await sleep(1500);
 
 A.doc.getText('t').insert(0, 'hello world');
@@ -84,7 +88,7 @@ A.doc.getText('t').insert(0, 'A: '); B.doc.getText('t').insert(B.text().length, 
 await A.s.start(); await B.s.start(); await sleep(2000);
 check('offline edits on both sides merge', A.text() === B.text() && A.text() === 'A: hello brave world! (B)');
 
-const C = device('carol', 'a different passphrase', relayToken); await C.s.start(); await sleep(1000);
+const C = device('carol', differentPass, relayToken); await C.s.start(); await sleep(1000);
 check('different passphrase never sees the notes', C.text() === '');
 check('conflict markers keep both versions', (() => { const x = conflictText('mine', 'theirs', 'iPhone'); return x.includes('<<<<<<< iPhone') && x.includes('mine') && x.includes('=======') && x.includes('theirs') && x.includes('>>>>>>> other device'); })());
 check('conflict copy name strips path separators', conflictName('notes/todo.md', 'Mac/Work', new Date('2026-12-11T00:00:00Z')) === 'notes/todo (conflict Mac-Work 2026-12-11).md');
@@ -92,7 +96,7 @@ check('conflict copy name keeps extensionless names intact', conflictName('Makef
 
 // --- regression: a reaped room must not break offline catch-up ---
 // The room is reaped once its queue drains and every client disconnects, which is the normal end of a session.
-const D = device('dave', 'passphrase for the reap test', relayToken), E = device('erin', 'passphrase for the reap test', relayToken); // own room, apart from A and B
+const D = device('dave', reapPass, relayToken), E = device('erin', reapPass, relayToken); // own room, apart from A and B
 await D.s.start(); await E.s.start(); await sleep(1200);
 D.doc.getText('t').insert(0, 'seed'); await sleep(600);
 D.s.stop(); E.s.stop(); await sleep(900); // queue empty + no connections -> room reaped
@@ -102,7 +106,7 @@ await E.s.start(); await sleep(2000);
 check('offline device catches up after the room was reaped', E.text() === 'while-away seed');
 
 // --- regression: two clients sharing one device id (a copied vault) ---
-const F = device('frank', 'passphrase for the shared id test', relayToken), G = device('frank', 'passphrase for the shared id test', relayToken); // own room
+const F = device('frank', sharedIdPass, relayToken), G = device('frank', sharedIdPass, relayToken); // own room
 await F.s.start(); await G.s.start(); await sleep(1500);
 F.doc.getText('t').insert(0, 'from F'); await sleep(900);
 check('clients sharing a device id both receive', G.text() === 'from F');
