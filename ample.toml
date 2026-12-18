@@ -11,7 +11,7 @@ public = true
 DATABASE_URL = { database = "main" }
 ADMIN_SETUP_CODE = { secret = true }
 MAX_QUEUE_MB = "200"
-MAX_MESSAGE_MB = "16"
+MAX_MESSAGE_MB = "100"
 TTL_DAYS = "30"
 
 [databases.main]
