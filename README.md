@@ -68,7 +68,7 @@ Requires Node.js 20+ and a PostgreSQL database.
 ```sh
 npm ci
 npm run build
-export DATABASE_URL="$DATABASE_URL"  # Set this in your shell from your private PostgreSQL connection details.\nexport ADMIN_SETUP_CODE="$(openssl rand -base64 36 | tr -d '\\n')"\nnpm start
+export DATABASE_URL  # Set this privately before running the app.\nexport ADMIN_SETUP_CODE="$(openssl rand -base64 36 | tr -d '\\n')"\nnpm start
 ```
 
 Open the local server URL in a browser. For local HTTP development, use localhost. Production deployments must serve the dashboard and WebSocket endpoint over HTTPS/WSS.
@@ -85,7 +85,7 @@ node test/plugin-logic.mjs
 The end-to-end relay test requires `DATABASE_URL` to point to a **disposable PostgreSQL test database**. It creates and removes its own temporary schema:
 
 ```sh
- DATABASE_URL="$DATABASE_URL" node test/smoke.mjs
+DATABASE_URL="$DATABASE_URL" node test/smoke.mjs
 ```
 
 GitHub Actions runs the plugin and PostgreSQL-backed integration tests against an isolated PostgreSQL service. A failed test blocks the CI job and release workflow.
