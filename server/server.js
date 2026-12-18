@@ -7,7 +7,7 @@ import pg from 'pg';
 const {Pool}=pg, scrypt=promisify(crypto.scrypt);
 const pool=new Pool({connectionString:process.env.DATABASE_URL,max:5,idleTimeoutMillis:30000,connectionTimeoutMillis:10000,keepAlive:true});
 pool.on('error',e=>console.error('Database pool error:',e.message));
-const COOKIE='__Host-vault-admin', SESSION_MS=7*864e5, MAX_QUEUE=(+process.env.MAX_QUEUE_MB||32)*1048576, MAX_MESSAGE=(+process.env.MAX_MESSAGE_MB||16)*1048576, MAX_BUFFERED=4*1048576, MAX_CONNECTIONS=20, MAX_DEVICES_PER_ROOM=50, MAX_ROOMS=500, MAX_TRACKED_ROOMS=5000, TTL=(+process.env.TTL_DAYS||30)*864e5;
+const COOKIE='__Host-vault-admin', SESSION_MS=7*864e5, MAX_QUEUE=(+process.env.MAX_QUEUE_MB||200)*1048576, MAX_MESSAGE=(+process.env.MAX_MESSAGE_MB||16)*1048576, MAX_BUFFERED=4*1048576, MAX_CONNECTIONS=20, MAX_DEVICES_PER_ROOM=50, MAX_ROOMS=500, MAX_TRACKED_ROOMS=5000, TTL=(+process.env.TTL_DAYS||30)*864e5;
 const epoch=crypto.randomUUID(), rooms=new Map(), seqs=new Map(), attempts=new Map();
 let queuedBytes=0;
 const sha=s=>crypto.createHash('sha256').update(s).digest('hex');
